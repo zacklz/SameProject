@@ -1,20 +1,24 @@
 # OnwardDesk
 
-Pick up where you left off, in any supported AI tool.
+**简体中文** · [English](README_EN.md)
 
-Save your progress after planning a campaign in Antigravity. Open the same project in Codex and pick up the decisions, open tasks, source documents, and skills you need to continue.
+切换 AI 工具，也能从上次停下的地方继续。
 
-## What you can do
+在 Antigravity（AGY）里做完一轮产品策划，用 OnwardDesk 保存项目文件、已定结论、待办和所需技能。换到 Codex，打开恢复出的工作区，就能接着做。
 
-- **Open a project.** Find the latest progress, decisions, open tasks, and related materials.
-- **Save progress.** Record what changed and link the materials needed for the next session.
-- **View history.** Review earlier updates and versions of shared files.
+## 核心功能
 
-Tools on the same computer can open your existing folders. Across devices, an optional private service would provide handoff notes, selected files, and reusable skill packages. Links to documents, designs, and code take you to the originals.
+- **保存进展**。选定交接笔记、项目资料和 Markdown 技能，打包成一个可回看的版本。
+- **打开项目**。校验文件内容后，在新工作区还原资料和记忆。接手的工具可以加载还原到 `.agents/skills/` 的技能。
+- **打开历史版本**。按版本号恢复较早的交接，方便回看当时的资料和决策。
 
-## Try the local MVP
+## 已跑通的交接
 
-OnwardDesk requires Python 3.9 or newer and uses the standard library. Run these commands from the OnwardDesk checkout, replacing the example paths with yours.
+同机试点从 AGY 保存了 7 个文件，在另一目录中由 Codex 接手。Codex 读出了表格中的 12 次点击和 40 人样本，算出 30% 的点击率，找回交接笔记里的待定问题，并引用恢复出的 PRD 规则给出下一步建议。产品资料和记忆使用演示数据。
+
+## 快速上手
+
+需要 Python 3.9 或更新版本。在仓库目录中运行。示例假设 `~/campaign` 内已有 `notes/progress.md`、`materials/brief.md` 和 `.agents/skills/product-review/SKILL.md`，请按实际路径替换。
 
 ~~~sh
 python3 onwarddesk.py save --store ~/onwarddesk-store --project campaign \
@@ -24,16 +28,12 @@ python3 onwarddesk.py open --store ~/onwarddesk-store --project campaign \
   --into ~/campaign-resumed
 ~~~
 
-Save includes only the note, files, and skills you list. Open verifies the recorded file checksums and creates a new workspace. Start the receiving AI tool in that workspace to read the note and discover the restored skill. Add `--version` to open an earlier handoff.
+在新目录 `~/campaign-resumed` 启动接手的 AI 工具，让它读取 `notes/progress.md` 并加载项目技能。需要打开旧版本时，为 `open` 加上 `--version 版本号`。
 
-The portable skill format is a `SKILL.md` with optional Markdown files in `references/`. Set up host-specific plugins, scripts, hooks, and account connections through the target tool. [OnwardDesk workflow skill](.agents/skills/onwarddesk/SKILL.md)
+## 版本范围
 
-Run the local checks with `python3 -m unittest discover -s tests -v`.
+当前版本使用本地目录保存交接。技能包支持 `SKILL.md` 和 `references/` 中的 Markdown。各工具的原生插件、脚本、hooks 和账户授权由目标工具配置。跨设备私有服务在规划中。
 
-## Project status
+[工作流技能](.agents/skills/onwarddesk/SKILL.md) · [设计说明（English）](docs/design.md)
 
-The local MVP is implemented. Cross-device sharing through a private service is planned. [Design and first milestone](docs/design.md)
-
-## 中文简介
-
-OnwardDesk 让你换一套 AI 工具也能继续同一个项目，接着看原资料、上次进展和待办，并加载所需的技能。
+运行本地测试：`python3 -m unittest discover -s tests -v`。
