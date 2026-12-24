@@ -12,3 +12,5 @@ Run `python3 onwarddesk.py save --store STORE --project PROJECT --workspace WORK
 To resume work, use `python3 onwarddesk.py open --store STORE --project PROJECT --into NEW_WORKSPACE`. Add `--version VERSION` to open a specific handoff. Read its note, open the relevant materials, and use the restored project's skills. Report what you can verify and which dependencies are missing. Skills can carry Markdown references. Enable host-specific plugins and hooks through their own supported setup.
 
 Use the files selected for this handoff. Keep account credentials, live session state, and unrelated files in their original locations.
+
+For a configured sync server, add `--server URL` to `save` and keep `--store` for recovery. If upload fails, retry the same version with `push --store STORE --server URL --project PROJECT --version VERSION`. For `open`, use `--server URL` in place of `--store`. Use the existing `ONWARDDESK_TOKEN` environment variable without displaying it.

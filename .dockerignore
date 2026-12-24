@@ -1,0 +1,6 @@
+**
+!Dockerfile
+!requirements-server.txt
+!handoff.py
+!sync_transport.py
+!sync_server.py

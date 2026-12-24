@@ -29,7 +29,7 @@ python3 onwarddesk.py open --store ~/onwarddesk-store --project my-project \
 ## 同机与跨设备
 
 - **同机交接（已实现）**。用本地目录保存交接，按需恢复到新工作区。
-- **跨设备同步（规划中）**。在 NAS 或服务器上运行 Docker 容器，通过持久卷保存选中的项目资料、记忆和技能包。各设备的客户端通过服务上传和取回交接。
+- **跨设备同步**。在 NAS 或服务器上运行 Docker 服务。客户端上传和取回交接，容器使用持久卷保存项目版本。查看 [Docker 使用说明](docs/docker.md)和[同步目录](docs/storage.md)。
 
 当前支持 `SKILL.md` 和 `references/` 中的 Markdown。原生插件、脚本、hooks 和账户授权由接手工具配置。
 

@@ -29,7 +29,7 @@ Start the receiving AI tool in `~/project-resumed`. Ask it to read `notes/progre
 ## Local and cross-device use
 
 - **Local handoffs (available).** Save to a local directory and restore into a new workspace.
-- **Cross-device sync (planned).** Run a Docker container on a NAS or server. A persistent volume holds selected files, notes, and skill packages. Clients upload and retrieve handoffs through the service.
+- **Cross-device sync.** Run the Docker service on a NAS or server with a persistent volume. Use `save --server` to upload a local handoff and `open --server` to restore it. See the [Docker guide](docs/docker.md) and [storage layout](docs/storage.md) (Chinese).
 
 Portable skills include a `SKILL.md` and optional Markdown under `references/`. Configure native plugins, scripts, hooks, and account connections in the receiving tool.
 

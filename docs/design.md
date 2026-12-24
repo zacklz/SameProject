@@ -10,13 +10,13 @@
 
 Each project has a stable ID, a name and aliases, links to source materials and project notes, and a list of required skills. Devices can map the same project to different local folders. When two folders have the same name, verify their source and contents before treating them as the same project.
 
-Project entries point to files in the systems that already manage them. The planned private sync service runs in a Docker container on a NAS or server, with a persistent volume for the project directory, published updates, and files explicitly shared across devices. Project entries can also link to existing documentation and publishing workflows.
+Project entries point to files in the systems that already manage them. The private sync service runs in a Docker container on a NAS or server, with a persistent volume for the project directory, published updates, and files explicitly shared across devices. Project entries can also link to existing documentation and publishing workflows.
 
 ## Skills and plugins
 
 A reusable skill or custom plugin can be released independently and used by multiple projects. The project records the source, version, required permissions, and verified tools for each package. Adapters use supported installation methods. Users sign in through each tool.
 
-## Versions and recovery
+## Planned version management
 
 Updates carry a base version and a request ID. When two people change the same file, keep both versions and show the differences before merging. Keep pending updates locally when offline and retry after reconnecting. Restoring an earlier version creates a new version in the history.
 
@@ -28,6 +28,6 @@ Updates carry a base version and a request ID. When two people change the same f
 
 ## Local MVP boundary
 
-Save publishes a new version in a user-selected store. Each version includes a manifest, one Markdown handoff note, selected project files, and portable Markdown skills. Open checks the file contents and restores a fresh workspace, where skills live under `.agents/skills/`. The store is a local directory. Authentication and network transport belong to the planned Docker service.
+Save publishes a new version in a user-selected store. Each version includes a manifest, one Markdown handoff note, selected project files, and portable Markdown skills. Open checks the file contents and restores a fresh workspace, where skills live under `.agents/skills/`. The local store holds an expanded directory. The Docker service uses an instance-wide bearer token and stores each uploaded handoff as an immutable ZIP under `/data/projects/<project>/<version>.zip`. A repeated upload of the same bundle is idempotent. Concurrent versions are kept separately. HTTPS can be provided by a reverse proxy.
 
 Pilot workspaces and handoffs contain user materials. Keep them in a user-controlled store outside the public source repository.

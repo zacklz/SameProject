@@ -1,0 +1,59 @@
+name: Docker image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test the local CLI
+        run: python3 -m unittest discover -s tests -v
+      - name: Build
+        run: docker build --pull --tag onwarddesk:local .
+      - name: Verify upload and restore after container recreation
+        shell: bash
+        run: |
+          set -euo pipefail
+          ONWARDDESK_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          echo "::add-mask::$ONWARDDESK_TOKEN"
+          export ONWARDDESK_TOKEN
+          trap 'if [ $? -ne 0 ]; then docker compose logs --no-color; fi' EXIT
+          test_dir="$(mktemp -d)"
+          docker compose up -d --no-build --wait --wait-timeout 45
+          python3 tests/smoke_sync.py upload http://127.0.0.1:8741 "$test_dir"
+          docker compose up -d --no-build --force-recreate --wait --wait-timeout 45
+          python3 tests/smoke_sync.py restore http://127.0.0.1:8741 "$test_dir"
+      - name: Export image
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          docker save onwarddesk:local | gzip > "onwarddesk-linux-$ARCH.tar.gz"
+          sha256sum "onwarddesk-linux-$ARCH.tar.gz" > "onwarddesk-linux-$ARCH.tar.gz.sha256"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: onwarddesk-linux-${{ matrix.arch }}
+          path: |
+            onwarddesk-linux-${{ matrix.arch }}.tar.gz
+            onwarddesk-linux-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
