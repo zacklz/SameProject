@@ -7,22 +7,13 @@ from pathlib import Path
 import shutil
 import stat
 from tempfile import TemporaryDirectory
-from unicodedata import normalize
 
-from handoff import check_version, file_digest, regular_file, relative_path, validate_manifest
+from handoff import check_version, check_workspace_paths, file_digest, regular_file, relative_path, validate_manifest
 from workspace_fs import (
     entry_stat, link_into_workspace, open_regular_file, rename_new, sync_directory, workspace_lock, workspace_path,
 )
 
 
-PRIVATE_NAMES = {
-    ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".gitconfig", ".gnupg",
-    "config.toml", "settings.local.json", "mcp_config.json", "mcp.json", ".mcp.json",
-    "credentials.json", "token.json", "tokens.json", "id_rsa", "id_ed25519",
-}
-PRIVATE_DIRS = {".codex", ".claude", ".cursor", ".gemini", ".grok", ".workbuddy", ".zcode", ".cc-connect"}
-DATABASE_SIDECARS = tuple(f"{suffix}-{extension}" for suffix in (".db", ".sqlite", ".sqlite3")
-                           for extension in ("wal", "shm", "journal"))
 MAX_TEXT_DIFF_BYTES = 256 * 1024
 
 
@@ -31,28 +22,6 @@ class MergeConflict(Exception):
         super().__init__("Workspace merge has conflicts.")
         self.report = report
 
-
-def merge_paths(files):
-    names = set()
-    spellings = {}
-    for relative, _, _ in files:
-        parts = relative_path(relative.as_posix()).parts
-        lower = tuple(normalize("NFC", part).casefold() for part in parts)
-        if (
-            any(part in PRIVATE_NAMES or part in PRIVATE_DIRS for part in lower)
-            or lower[-1].endswith(DATABASE_SIDECARS)
-            or any(part.startswith(".sameproject") for part in lower)
-        ):
-            raise ValueError(f"Excluded from workspace merge: {relative}")
-        for length in range(1, len(parts) + 1):
-            spelling = parts[:length]
-            if spellings.setdefault(lower[:length], spelling) != spelling:
-                raise ValueError(f"Conflicting workspace paths: {relative}")
-        if lower in names:
-            raise ValueError(f"Conflicting workspace paths: {relative}")
-        names.add(lower)
-    if any(name[:offset] in names for name in names for offset in range(1, len(name))):
-        raise ValueError("The handoff uses the same path as both a file and a directory.")
 
 
 def workspace_identity(destination):
@@ -96,7 +65,7 @@ def plan(manifest, files, destination):
 
 
 def verify_files(files):
-    merge_paths(files)
+    check_workspace_paths(relative for relative, _, _ in files)
     for relative, source, expected in files:
         if file_digest(source) != expected:
             raise ValueError(f"File verification failed: {relative}")
@@ -200,6 +169,8 @@ def finish_transaction(journal, destination, project, requested=None):
         raise ValueError(f"Invalid workspace merge journal: {journal}")
 
     record = json.loads(regular_file(journal, Path("journal.json")).read_text(encoding="utf-8"))
+    if isinstance(record, dict) and record.get("mode") == "sync":
+        raise ValueError(f"Pending continuous sync at {journal}. Retry with the sync command.")
     if not isinstance(record, dict) or not isinstance(record.get("manifest"), dict):
         raise ValueError(f"Invalid workspace merge journal: {journal}")
     manifest = record["manifest"]

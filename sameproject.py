@@ -9,6 +9,8 @@ import sys
 
 import handoff
 import sync_transport
+from sync_client import SyncClient, register
+from sync_watcher import run_agent, watch
 from workspace_merge import MergeConflict, merge
 
 
@@ -40,9 +42,14 @@ def push(args):
     return sync_transport.push(args, args.version)
 
 
-def print_json(value):
+def print_json(value, *, stream=None):
     # Preserve valid JSON when a Windows pipe uses a legacy code page.
-    print(json.dumps(value, ensure_ascii=sys.stdout.encoding != "utf-8", indent=2))
+    stream = stream or sys.stdout
+    print(json.dumps(value, ensure_ascii=stream.encoding != "utf-8", indent=2), file=stream, flush=True)
+
+
+def print_sync_event(value):
+    print_json(value, stream=sys.stderr if value.get("error") else sys.stdout)
 
 
 def main():
@@ -77,6 +84,44 @@ def main():
         command.add_argument("--project", required=True)
         command.add_argument("--allow-http", action="store_true", help="Allow HTTP on a trusted network")
 
+    for name, description in (
+        ("register", "Bind a project ID to a local sync workspace"),
+        ("sync", "Run one continuous-sync cycle"),
+        ("watch", "Watch the registered workspace for changes"),
+        ("status", "Read local sync status"),
+        ("resolve", "Publish manually resolved files for an outbound conflict"),
+        ("run", "Sync before and after a foreground harness"),
+    ):
+        action = commands.add_parser(name, help=description)
+        action.add_argument("--project", required=True)
+        action.add_argument("--state", type=Path, default=Path.home() / ".sameproject")
+        if name == "register":
+            action.add_argument("--workspace", type=Path, required=True)
+            action.add_argument("--file", action="append", required=True)
+            action.add_argument("--server")
+            action.add_argument("--allow-http", action="store_true")
+            action.set_defaults(action=register)
+        elif name == "watch":
+            action.add_argument("--poll", type=float, default=0.5)
+            action.add_argument("--debounce", type=float, default=1.0)
+            action.add_argument("--interval", type=float, default=60)
+            action.set_defaults(action=lambda args: watch(
+                SyncClient(args), poll=args.poll, debounce=args.debounce, interval=args.interval, report=print_sync_event
+            ))
+        elif name == "status":
+            action.set_defaults(action=lambda args: SyncClient(args).status())
+        elif name == "resolve":
+            action.add_argument("--against", required=True)
+            action.add_argument("--file", action="append", required=True)
+            action.set_defaults(action=lambda args: SyncClient(args).resolve(args.against, args.file))
+        elif name == "run":
+            action.add_argument("harness", nargs=argparse.REMAINDER)
+            action.set_defaults(action=lambda args: run_agent(
+                SyncClient(args), args.harness[1:] if args.harness[:1] == ["--"] else args.harness, print_sync_event
+            ))
+        else:
+            action.set_defaults(action=lambda args: SyncClient(args).sync())
+
     args = parser.parse_args()
     if args.command == "open" and args.dry_run and not args.merge:
         open_parser.error("--dry-run requires --merge.")
@@ -85,8 +130,12 @@ def main():
     except MergeConflict as error:
         print_json(error.report)
         parser.exit(3, f"{Path(parser.prog).stem}: Workspace merge has conflicts. See the report.\n")
+    except sync_transport.RemoteUnavailable as error:
+        parser.exit(4, f"{Path(parser.prog).stem}: {error}\n")
     except (OSError, ValueError) as error:
         parser.exit(1, f"{Path(parser.prog).stem}: {error}\n")
+    if args.command == "run":
+        parser.exit(result)
     print_json(result)
 
 

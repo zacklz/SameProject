@@ -157,3 +157,54 @@ def link_into_workspace(source, root, relative, identity):
         os.fsync(parent_fd)
     finally:
         os.close(parent_fd)
+
+
+def replace_preserving(source, backup, root, relative, identity):
+    """Replace an existing file and retain whatever was at its path."""
+    if os.name == "nt":
+        info = entry_stat(root)
+        if info is None or (info.st_dev, info.st_ino) != identity:
+            raise ValueError(f"Workspace changed while applying: {root}")
+        target = root
+        for part in relative.parts:
+            target /= part
+            if entry_stat(target) is None:
+                raise FileNotFoundError(target)
+        replace = ctypes.WinDLL("kernel32", use_last_error=True).ReplaceFileW
+        replace.argtypes = (ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_wchar_p,
+                            ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p)
+        if not replace(str(target), str(source), str(backup), 0, None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(root, flags)
+    try:
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) != identity:
+            raise ValueError(f"Workspace changed while applying: {root}")
+        for part in relative.parts[:-1]:
+            next_fd = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        target = os.stat(relative.name, dir_fd=fd, follow_symlinks=False)
+        if not stat.S_ISREG(target.st_mode):
+            raise ValueError(f"Workspace file changed type: {relative}")
+        libc = ctypes.CDLL(None, use_errno=True)
+        if sys.platform == "darwin":
+            swap, flag = libc.renameatx_np, 2  # RENAME_SWAP
+        elif sys.platform.startswith("linux"):
+            swap, flag = libc.renameat2, 2  # RENAME_EXCHANGE
+        else:
+            raise OSError("Atomic workspace updates are unavailable on this platform.")
+        swap.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        at_fdcwd = -2 if sys.platform == "darwin" else -100
+        if swap(at_fdcwd, os.fsencode(source), fd, os.fsencode(relative.name), flag):
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code), relative)
+        # If interrupted after the swap, recovery also checks the original at source.
+        rename_new(source, backup)
+        os.fsync(fd)
+        sync_directory(source.parent)
+    finally:
+        os.close(fd)

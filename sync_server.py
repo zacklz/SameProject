@@ -8,7 +8,8 @@ from tempfile import TemporaryDirectory
 from flask import Flask, abort, request, send_file
 from waitress import serve
 
-from handoff import check_version, file_digest, latest_version, project_directory
+from handoff import check_version, file_digest, id_string, latest_version, project_directory, slug
+from sync_index import SyncIndex
 from sync_transport import MAX_BYTES, access_token, copy_limited, verify_bundle
 
 
@@ -17,6 +18,7 @@ def create_app(data, token):
     app.config["MAX_CONTENT_LENGTH"] = MAX_BYTES
     projects = data / "projects"
     projects.mkdir(mode=0o700, parents=True, exist_ok=True)
+    index = SyncIndex(data / "sync")
     authorization = f"Bearer {token}".encode()
 
     @app.before_request
@@ -35,6 +37,60 @@ def create_app(data, token):
     def health():
         return {"status": "ok"}
 
+    def receive(incoming, project, version=None, *, format=1):
+        if request.mimetype != "application/zip":
+            abort(415)
+        if request.content_length is None:
+            abort(411)
+        if request.content_length > MAX_BYTES:
+            abort(413)
+        try:
+            with incoming.open("xb") as target:
+                length = copy_limited(request.stream, target)
+                if length != request.content_length:
+                    abort(400)
+                if format == 2:
+                    target.flush()
+                    os.fsync(target.fileno())
+            return verify_bundle(incoming, project, version, format=format)[0]
+        except ValueError:
+            abort(400)
+
+    @app.get("/v2/projects/<project>/head")
+    def sync_head(project):
+        try:
+            slug(project)
+        except ValueError:
+            abort(400)
+        return {"head": index.head(project)}
+
+    @app.get("/v2/projects/<project>/versions/<version>")
+    def sync_version(project, version):
+        try:
+            slug(project)
+            check_version(version)
+        except ValueError:
+            abort(400)
+        selected = index.archive(project, version)
+        if selected is None or selected.is_symlink() or not selected.is_file():
+            abort(404)
+        return send_file(selected, mimetype="application/zip", conditional=False)
+
+    @app.put("/v2/projects/<project>/updates/<request_id>")
+    def sync_upload(project, request_id):
+        try:
+            directory = index.bundles(project)
+            id_string(request_id)
+        except ValueError:
+            abort(400)
+        directory.mkdir(mode=0o700, exist_ok=True)
+        with TemporaryDirectory(prefix=".upload-", dir=directory) as stage:
+            incoming = Path(stage) / "update.zip"
+            manifest = receive(incoming, project, format=2)
+            if manifest["request_id"] != request_id:
+                abort(400)
+            return index.publish(manifest, incoming)
+
     @app.put("/v1/projects/<project>/handoffs/<version>")
     def upload(project, version):
         try:
@@ -42,25 +98,11 @@ def create_app(data, token):
             check_version(version)
         except ValueError:
             abort(400)
-        if request.mimetype != "application/zip":
-            abort(415)
-        if request.content_length is None:
-            abort(411)
-        if request.content_length > MAX_BYTES:
-            abort(413)
-
         directory.mkdir(mode=0o700, exist_ok=True)
         destination = directory / f"{version}.zip"
         with TemporaryDirectory(prefix=".upload-", dir=directory) as stage:
             incoming = Path(stage) / "handoff.zip"
-            try:
-                with incoming.open("xb") as target:
-                    length = copy_limited(request.stream, target)
-                if length != request.content_length:
-                    abort(400)
-                verify_bundle(incoming, project, version)
-            except ValueError:
-                abort(400)
+            receive(incoming, project, version)
 
             try:
                 os.link(incoming, destination)

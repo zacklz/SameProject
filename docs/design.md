@@ -16,9 +16,9 @@ Project entries point to files in the systems that already manage them. The priv
 
 A reusable skill or custom plugin can be released independently and used by multiple projects. The project records the source, version, required permissions, and verified tools for each package. Adapters use supported installation methods. Users sign in through each tool.
 
-## Planned version management
+## Continuous sync
 
-Updates carry a base version and a request ID. When two people change the same file, keep both versions and show the differences before merging. Keep pending updates locally when offline and retry after reconnecting. Restoring an earlier version creates a new version in the history.
+The v2 protocol tracks a project head and checks each update's base version. Clients keep a local outbox and merge concurrent changes before retrying. The existing v1 handoff commands remain available. See the [architecture and migration plan](continuous-sync.md) and [client guide](sync.md).
 
 ## First milestone
 

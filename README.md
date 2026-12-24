@@ -69,6 +69,10 @@ python3 sameproject.py open --store ~/sameproject-store --project my-project \
 
 在新目录 `~/project-resumed` 启动接手的 AI 工具，让它读取 `notes/progress.md` 并加载项目技能。需要打开旧版本时，为 `open` 加上 `--version 版本号`。
 
+### 持续同步
+
+用相同项目 ID 将两台设备各自的项目目录绑定到服务，挑选需要同步的文件。运行 `sync` 立即交接，或运行 `watch` 自动保存、拉取和重试。项目笔记继续保存在原目录。[安装、绑定和使用](docs/sync.md)
+
 ### 接回已有项目目录
 
 ```bash

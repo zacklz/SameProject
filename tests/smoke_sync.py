@@ -25,7 +25,7 @@ FIXTURE = {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=["upload", "restore"])
+    parser.add_argument("phase", choices=["upload", "offline", "restore"])
     parser.add_argument("server")
     parser.add_argument("directory", type=Path)
     args = parser.parse_args()
@@ -44,6 +44,16 @@ def main():
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
 
+    def continuous(command, device, *options, expected=0):
+        config = args.directory / f"{device}-state"
+        result = subprocess.run(
+            [sys.executable, str(CLI), command, "--project", "continuous-smoke", "--state", str(config),
+             *map(str, options)], timeout=30, capture_output=True, encoding="utf-8",
+        )
+        assert result.returncode == expected, result.stderr
+        return json.loads(result.stdout) if result.stdout else None
+
+    live_path = "memory/live.md"
     if args.phase == "upload":
         for relative, content in FIXTURE.items():
             file = sender / relative
@@ -67,6 +77,15 @@ def main():
         except HTTPError as error:
             assert error.code == 401
         print("Saved a handoff, retried its upload, and verified authentication.")
+        (sender / live_path).write_text("Goal\nStatus\nNext\n", encoding="utf-8")
+        continuous("register", "sender", "--workspace", sender, "--file", live_path, "--server", args.server)
+        assert continuous("sync", "sender")["head"]
+    elif args.phase == "offline":
+        for draft in ("Offline goal", "Final offline goal"):
+            (sender / live_path).write_text(f"{draft}\nStatus\nNext\n", encoding="utf-8")
+            continuous("sync", "sender", expected=4)
+        assert continuous("status", "sender")["queued"] == 2
+        print("Persisted two updates while the container was stopped.")
     else:
         receiver = args.directory / "receiver"
         opened = sync("open", "--into", receiver)
@@ -94,6 +113,16 @@ def main():
         assert (already_exists / NOTE).read_text(encoding="utf-8") == "Local progress\n"
         assert local.read_text(encoding="utf-8") == "Keep local edits."
         print("Verified fresh restore, dry-run, existing workspace merge, and remote conflict handling.")
+
+        continuous("register", "receiver", "--workspace", already_exists, "--file", live_path, "--server", args.server)
+        assert continuous("sync", "receiver")["head"]
+        assert (already_exists / live_path).read_text(encoding="utf-8") == "Goal\nStatus\nNext\n"
+        (already_exists / live_path).write_text("Goal\nStatus\nRemote next\n", encoding="utf-8")
+        continuous("sync", "receiver")
+        assert continuous("sync", "sender")["queued"] == 0
+        continuous("sync", "receiver")
+        assert (already_exists / live_path).read_text(encoding="utf-8") == "Final offline goal\nStatus\nRemote next\n"
+        print("Verified continuous-sync history, ordered offline replay, and three-way merge after recreation.")
 
 
 if __name__ == "__main__":

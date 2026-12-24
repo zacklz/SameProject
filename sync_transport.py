@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
-from handoff import check_version, file_digest, load_snapshot, slug, validate_manifest
+from handoff import check_version, file_digest, id_string, load_snapshot, manifest_hash, slug, validate_manifest
 
 
 MAX_BYTES = 100 * 1024 * 1024
@@ -58,7 +58,7 @@ def pack_bundle(path, manifest, files):
         raise ValueError("The bundle exceeds the 100 MiB limit.")
 
 
-def verify_bundle(path, project, version=None, workspace=None):
+def verify_bundle(path, project, version=None, workspace=None, *, format=1):
     try:
         with ZipFile(path) as archive:
             members = archive.infolist()
@@ -81,7 +81,7 @@ def verify_bundle(path, project, version=None, workspace=None):
             manifest = json.loads(archive.read(manifest_info))
             if version is None and isinstance(manifest, dict):
                 version = manifest.get("version")
-            files = validate_manifest(manifest, project, version)
+            files = validate_manifest(manifest, project, version, format=format)
             names = {f"workspace/{relative.as_posix()}" for relative, _ in files}
             if names | {"manifest.json"} != set(by_name):
                 raise ValueError("Bundle contents do not match the manifest.")
@@ -99,6 +99,8 @@ def verify_bundle(path, project, version=None, workspace=None):
                         target.parent.mkdir(parents=True, exist_ok=True)
                         with target.open("xb") as output:
                             copy_limited(source, output)
+                        if file_digest(target) != checksum:
+                            raise ValueError(f"File verification failed: {relative}")
             return manifest, files
     except (BadZipFile, EOFError, NotImplementedError, RuntimeError) as error:
         raise ValueError("Invalid handoff bundle.") from error
@@ -133,22 +135,25 @@ def server_origin(url, allow_http):
 
 
 def request_handoff(args, version, body=None, size=None):
-    origin = server_origin(args.server, args.allow_http)
-    url = f"{origin}/v1/projects/{slug(args.project)}/handoffs/{version}"
-    headers = {"Authorization": f"Bearer {access_token()}"}
-    method = "GET"
-    if body is not None:
-        method = "PUT"
-        headers.update({"Content-Type": "application/zip", "Content-Length": str(size)})
-    request = Request(url, data=body, headers=headers, method=method)
     try:
-        return build_opener(NoRedirect()).open(request, timeout=60)
+        return request_project(args, 1, f"handoffs/{version}", body, size)
     except HTTPError as error:
         with error:
             raise ValueError(f"Sync server returned HTTP {error.code}.") from error
     except URLError as error:
         raise ValueError(f"Could not reach the sync server: {error.reason}") from error
 
+
+def request_project(args, api, endpoint, body=None, size=None):
+    origin = server_origin(args.server, args.allow_http)
+    url = f"{origin}/v{api}/projects/{slug(args.project)}/{endpoint}"
+    headers = {"Authorization": f"Bearer {access_token()}"}
+    method = "GET"
+    if body is not None:
+        method = "PUT"
+        headers.update({"Content-Type": "application/zip", "Content-Length": str(size)})
+    request = Request(url, data=body, headers=headers, method=method)
+    return build_opener(NoRedirect()).open(request, timeout=60)
 
 def push(args, version=None):
     manifest, files = load_snapshot(args.store, args.project, version)
@@ -178,3 +183,82 @@ def download_snapshot(args):
                 copy_limited(response, output)
         manifest, files = verify_bundle(archive, args.project, version, workspace)
         yield manifest, [(path, workspace / path, digest) for path, digest in files]
+
+
+class RemoteUnavailable(Exception):
+    pass
+
+
+class HeadAdvanced(Exception):
+    pass
+
+
+class SyncRemote:
+    def __init__(self, args):
+        self.args = args
+
+    @contextmanager
+    def request(self, endpoint, body=None, size=None):
+        try:
+            with request_project(self.args, 2, endpoint, body, size) as response:
+                yield response
+        except HTTPError as error:
+            with error:
+                if error.code == 409 and error.headers.get_content_type() == "application/json":
+                    reason = self.read_json(error).get("error")
+                    if reason == "head_advanced":
+                        raise HeadAdvanced() from error
+                if error.code in {408, 429, 500, 502, 503, 504}:
+                    raise RemoteUnavailable(f"Sync server is temporarily unavailable (HTTP {error.code}).") from error
+                raise ValueError(f"Sync server returned HTTP {error.code}.") from error
+        except (URLError, TimeoutError, ConnectionError) as error:
+            raise RemoteUnavailable("Could not reach the sync server.") from error
+
+    @staticmethod
+    def read_json(response):
+        raw = response.read(4097)
+        if len(raw) > 4096:
+            raise ValueError("The sync server returned an oversized receipt.")
+        value = json.loads(raw)
+        if not isinstance(value, dict):
+            raise ValueError("The sync server returned an invalid receipt.")
+        return value
+
+    def head(self):
+        with self.request("head") as response:
+            result = self.read_json(response)
+        head = result["head"] if set(result) == {"head"} else False
+        if head is not None:
+            if (not isinstance(head, dict) or head.get("project_id") != self.args.project
+                    or not re.fullmatch(r"[0-9a-f]{64}", str(head.get("manifest_sha256")))):
+                raise ValueError("The sync server returned an invalid project head.")
+            check_version(head.get("version"))
+        return head
+
+    @contextmanager
+    def snapshot(self, head):
+        with TemporaryDirectory(prefix="sameproject-sync-") as temporary:
+            archive = Path(temporary) / "snapshot.zip"
+            workspace = Path(temporary) / "workspace"
+            version = check_version(head["version"])
+            with self.request(f"versions/{version}") as response:
+                if response.headers.get_content_type() != "application/zip":
+                    raise ValueError("The sync server returned an invalid content type.")
+                with archive.open("xb") as output:
+                    copy_limited(response, output)
+            manifest, files = verify_bundle(archive, self.args.project, version, workspace, format=2)
+            if manifest_hash(manifest) != head["manifest_sha256"]:
+                raise ValueError("The sync server head does not match its manifest.")
+            yield [(relative, workspace / relative) for relative, _ in files]
+
+    def publish(self, archive, manifest):
+        request_id = id_string(manifest["request_id"])
+        with archive.open("rb") as body:
+            with self.request(f"updates/{request_id}", body, archive.stat().st_size) as response:
+                receipt = self.read_json(response)
+        keys = ("project_id", "version", "request_id", "base_version")
+        expected = {key: manifest[key] for key in keys}
+        expected["manifest_sha256"] = manifest_hash(manifest)
+        if receipt != expected:
+            raise ValueError("The sync server did not confirm this update.")
+        return receipt

@@ -9,6 +9,7 @@ import re
 import shutil
 import tempfile
 import uuid
+from unicodedata import normalize
 
 from workspace_fs import entry_stat, open_regular_file, rename_new, workspace_lock, workspace_path
 
@@ -20,20 +21,30 @@ RESTRICTED = {".git", ".ssh", ".aws", "node_modules", "secrets", "credentials", 
 RESTRICTED_SUFFIXES = {".key", ".pem", ".p12", ".pfx", ".sqlite", ".sqlite3", ".db"}
 
 
+PRIVATE_NAMES = {
+    ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".gitconfig", ".gnupg",
+    "config.toml", "settings.local.json", "mcp_config.json", "mcp.json", ".mcp.json",
+    "credentials.json", "token.json", "tokens.json", "id_rsa", "id_ed25519",
+}
+PRIVATE_DIRS = {".codex", ".claude", ".cursor", ".gemini", ".grok", ".workbuddy", ".zcode", ".cc-connect"}
+DATABASE_SIDECARS = tuple(f"{suffix}-{extension}" for suffix in (".db", ".sqlite", ".sqlite3")
+                           for extension in ("wal", "shm", "journal"))
+
+
 def slug(value):
-    if not SLUG.fullmatch(value) or len(value) > 64:
+    if not isinstance(value, str) or not SLUG.fullmatch(value) or len(value) > 64:
         raise ValueError("Use a lowercase project ID with letters, digits, and hyphens.")
     return value
 
 
-def relative_path(value):
+def relative_path(value, *, portable=False):
     path = PurePosixPath(value)
     if not value or "\\" in value or any(ord(char) < 32 for char in value):
         raise ValueError(f"Invalid project path: {value!r}")
     if any(part in {"", ".", ".."} for part in value.split("/")):
         raise ValueError(f"Use a relative project path: {value!r}")
     for part in path.parts:
-        if os.name == "nt" and (
+        if (portable or os.name == "nt") and (
             any(char in part for char in '<>:"|?*')
             or part.endswith((" ", "."))
             or PureWindowsPath(part).is_reserved()
@@ -45,6 +56,29 @@ def relative_path(value):
     if path.suffix.casefold() in RESTRICTED_SUFFIXES:
         raise ValueError(f"Excluded from handoff: {value}")
     return path
+
+
+def check_workspace_paths(paths, *, portable=False):
+    names = set()
+    spellings = {}
+    for relative in paths:
+        parts = relative_path(relative.as_posix(), portable=portable).parts
+        lower = tuple(normalize("NFC", part).casefold() for part in parts)
+        if (
+            any(part in PRIVATE_NAMES or part in PRIVATE_DIRS for part in lower)
+            or lower[-1].endswith(DATABASE_SIDECARS)
+            or any(part.startswith(".sameproject") for part in lower)
+        ):
+            raise ValueError(f"Excluded from workspace merge: {relative}")
+        for length in range(1, len(parts) + 1):
+            spelling = parts[:length]
+            if spellings.setdefault(lower[:length], spelling) != spelling:
+                raise ValueError(f"Conflicting workspace paths: {relative}")
+        if lower in names:
+            raise ValueError(f"Conflicting workspace paths: {relative}")
+        names.add(lower)
+    if any(name[:offset] in names for name in names for offset in range(1, len(name))):
+        raise ValueError("The handoff uses the same path as both a file and a directory.")
 
 
 def checked_path(root, relative):
@@ -123,8 +157,7 @@ def save(args):
 
     project = project_directory(args.store, args.project)
     project.mkdir(mode=0o700, parents=True, exist_ok=True)
-    now = datetime.now(timezone.utc)
-    version = now.strftime("%Y%m%dT%H%M%S%fZ-") + uuid.uuid4().hex[:12]
+    now, version = new_version()
     with tempfile.TemporaryDirectory(prefix=".save-", dir=project) as stage:
         workspace = Path(stage) / "workspace"
         entries = []
@@ -146,6 +179,35 @@ def save(args):
         )
         Path(stage).rename(project / version)
     return manifest
+
+
+def new_version():
+    now = datetime.now(timezone.utc)
+    return now, now.strftime("%Y%m%dT%H%M%S%fZ-") + uuid.uuid4().hex[:12]
+
+
+def id_string(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value):
+        raise ValueError("Expected a 32-character lowercase device or request ID.")
+    return value
+
+
+def canonical_manifest(manifest):
+    return json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                      allow_nan=False).encode("utf-8")
+
+
+def manifest_hash(manifest):
+    return hashlib.sha256(canonical_manifest(manifest)).hexdigest()
+
+
+def update_manifest(project, device, base, request_id, entries):
+    now, version = new_version()
+    return {
+        "format": 2, "project_id": project, "device_id": device, "base_version": base,
+        "request_id": request_id, "version": version, "saved_at": now.isoformat(),
+        "files": [{"path": path.as_posix(), "sha256": digest} for path, _, digest in sorted(entries)],
+    }
 
 
 def version_time(version, *, now=None):
@@ -176,8 +238,10 @@ def latest_version(versions):
     return max(candidates)[1] if candidates else None
 
 
-def validate_manifest(manifest, project, version):
-    check_version(version)
+def validate_manifest(manifest, project, version, *, format=1):
+    timestamp = version_time(version)
+    if format == 2:
+        return validate_update(manifest, project, version, timestamp)
     if not isinstance(manifest, dict) or (
         manifest.get("format"), manifest.get("project"), manifest.get("version")
     ) != (1, project, version):
@@ -216,6 +280,34 @@ def validate_manifest(manifest, project, version):
     if notes != [manifest.get("note")] or PurePosixPath(notes[0]).suffix.lower() != ".md":
         raise ValueError("The handoff note is missing or invalid.")
     return validated
+
+
+def validate_update(manifest, project, version, timestamp):
+    keys = {"format", "project_id", "device_id", "base_version", "request_id", "version", "saved_at", "files"}
+    if (not isinstance(manifest, dict) or set(manifest) != keys
+            or (manifest["format"], manifest["project_id"], manifest["version"]) != (2, project, version)
+            or manifest["saved_at"] != timestamp.isoformat()):
+        raise ValueError("The sync manifest does not match the requested project and version.")
+    id_string(manifest["device_id"])
+    id_string(manifest["request_id"])
+    base = manifest["base_version"]
+    if base is not None and (check_version(base) == version):
+        raise ValueError("An update cannot name itself as its base.")
+    entries = manifest["files"]
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("The sync update has no file list.")
+    files = []
+    for entry in entries:
+        if (not isinstance(entry, dict) or set(entry) != {"path", "sha256"}
+                or not isinstance(entry["path"], str) or not isinstance(entry["sha256"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])):
+            raise ValueError("The sync update contains an invalid file entry.")
+        relative = relative_path(entry["path"], portable=True)
+        if any(part.casefold() in {".agents", ".obsidian"} for part in relative.parts):
+            raise ValueError(f"Excluded from continuous sync: {relative}")
+        files.append((relative, entry["sha256"]))
+    check_workspace_paths((relative for relative, _ in files), portable=True)
+    return files
 
 
 def load_snapshot(store, project, version=None):

@@ -50,6 +50,8 @@ Start the receiving AI tool in `~/project-resumed`. Ask it to read `notes/progre
 To resume in an existing workspace, use `open --merge --dry-run` to preview, then remove `--dry-run` to apply the changes. Matching files are skipped. Conflicts return exit code `3` and keep both copies with a report beside the workspace. Rerun the same project after an interruption to resume the pending merge.
 
 
+For continuous sync, register the same project ID on both devices with their own workspace paths and explicit file lists. Run `sync` for an immediate handoff or `watch` for automatic uploads, pulls and offline retry. See the [continuous sync guide](docs/sync.md) (Chinese).
+
 ## Local and cross-device use
 
 - **Local handoffs (available).** Save to a local directory and restore into a new workspace.

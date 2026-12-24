@@ -9,6 +9,10 @@ Use `python3 ~/.local/share/sameproject/sameproject.py` as the client, or use th
 
 For a shared server, use its URL from `SAMEPROJECT_SERVER` as `--server "$SAMEPROJECT_SERVER"`, or use the service URL the user provided. The client reads `SAMEPROJECT_TOKEN` from the agent's process environment. Ask the user to configure a missing token in that environment. Never display or ask for its value in chat.
 
+## Continuous sync
+
+Use the existing project ID and workspace binding. For an immediate handoff, save the project's Markdown progress note and run `sync --project PROJECT`. Before resuming, run `sync` for that project and read the current files in its bound workspace. Use `status` to report pending requests, the head, or conflicts. If the user has enabled a watcher, it can handle background file transfers. Resolve a conflict with the user's reviewed file contents and the report's exact remote head.
+
 ## Save progress
 
 Use the user's project ID, selected project files, and requested destination. Write a short Markdown note with decisions, open work, and relevant relative paths. Default the local handoff store to `~/sameproject-store` unless the user has chosen one.
