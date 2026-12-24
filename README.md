@@ -14,14 +14,18 @@
 
 ## Docker Compose 示例
 
-下载 [Docker 镜像包](https://github.com/zacklz/sameproject/actions/workflows/docker.yml)。打开最近一次成功运行，在页面底部的 **Artifacts** 下载并解压 ZIP。选择与你的服务器匹配的 AMD64 或 ARM64 镜像。下面以 AMD64 为例。
+镜像发布到 GitHub Container Registry，支持 AMD64 和 ARM64。
 
-将下方配置保存为 `compose.example.yaml`，或直接下载 [compose.example.yaml](compose.example.yaml)。
+~~~sh
+docker pull ghcr.io/zacklz/sameproject:latest
+~~~
+
+下载 [compose.example.yaml](compose.example.yaml)，或把下方配置保存为同名文件。Compose 会自动拉取适合当前服务器架构的镜像。
 
 ~~~yaml
 services:
   onwarddesk:
-    image: sameproject:local
+    image: ghcr.io/zacklz/sameproject:latest
     restart: unless-stopped
     environment:
       SAMEPROJECT_TOKEN: "${SAMEPROJECT_TOKEN:-${ONWARDDESK_TOKEN:-}}"
@@ -38,15 +42,14 @@ volumes:
   onwarddesk-data:
 ~~~
 
-在配置文件所在目录导入镜像、设置服务令牌并启动。
+在配置文件所在目录设置令牌并启动。
 
 ~~~sh
-docker load -i sameproject-linux-amd64.tar.gz
 export SAMEPROJECT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 docker compose -f compose.example.yaml up -d --wait
 ~~~
 
-默认只在服务器本机的 `127.0.0.1:8741` 监听。跨设备访问和从源码构建的步骤见 [Docker 使用说明](docs/docker.md)。
+默认监听服务器本机的 `127.0.0.1:8741`。跨设备访问和从源码构建的步骤见 [Docker 使用说明](docs/docker.md)。
 
 ## 快速上手
 

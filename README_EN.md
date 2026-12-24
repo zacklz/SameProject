@@ -14,10 +14,15 @@ A local pilot verified that Antigravity (AGY) could save a handoff and Codex cou
 
 ## Docker Compose example
 
-Download the image for your server from [GitHub Actions](https://github.com/zacklz/sameproject/actions/workflows/docker.yml) and extract the outer artifact ZIP. Save [compose.example.yaml](compose.example.yaml) next to the resulting image archive and run the commands below, substituting the ARM64 archive when applicable.
+The image is available from GitHub Container Registry for AMD64 and ARM64.
 
 ~~~sh
-docker load -i sameproject-linux-amd64.tar.gz
+docker pull ghcr.io/zacklz/sameproject:latest
+~~~
+
+Save [compose.example.yaml](compose.example.yaml) and run the following commands from the same directory. Compose pulls the image for your server's architecture.
+
+~~~sh
 export SAMEPROJECT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 docker compose -f compose.example.yaml up -d --wait
 ~~~

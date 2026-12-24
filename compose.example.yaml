@@ -1,6 +1,6 @@
 services:
   onwarddesk:
-    image: sameproject:local
+    image: ghcr.io/zacklz/sameproject:latest
     restart: unless-stopped
     environment:
       SAMEPROJECT_TOKEN: "${SAMEPROJECT_TOKEN:-${ONWARDDESK_TOKEN:-}}"

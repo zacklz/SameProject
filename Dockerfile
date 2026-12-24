@@ -1,5 +1,9 @@
 FROM python:3.12-slim
 
+LABEL org.opencontainers.image.source="https://github.com/zacklz/sameproject" \
+      org.opencontainers.image.title="SameProject" \
+      org.opencontainers.image.description="Private sync for project handoffs across AI tools."
+
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 WORKDIR /app
 

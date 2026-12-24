@@ -2,13 +2,20 @@
 
 ## 使用已构建镜像
 
-从 [GitHub Actions 构建](https://github.com/zacklz/sameproject/actions/workflows/docker.yml)下载与你的服务器架构匹配的产物，解压外层 ZIP。把 [compose.example.yaml](../compose.example.yaml) 放在镜像包旁边。以下以 AMD64 为例。
+[GitHub Container Registry 镜像](https://github.com/zacklz/sameproject/pkgs/container/sameproject)支持 AMD64 和 ARM64，同一个地址可用于两种架构。
 
 ~~~sh
-docker load -i sameproject-linux-amd64.tar.gz
+docker pull ghcr.io/zacklz/sameproject:latest
+~~~
+
+保存 [compose.example.yaml](../compose.example.yaml) 后，在它所在的目录运行。令牌只需生成一次，后续更新时使用原有值。
+
+~~~sh
 export SAMEPROJECT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 docker compose -f compose.example.yaml up -d --wait
 ~~~
+
+更新镜像时，先执行 `docker compose -f compose.example.yaml pull`，再执行相同的启动命令。
 
 ## 从源码构建
 
