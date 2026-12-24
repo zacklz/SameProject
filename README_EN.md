@@ -12,6 +12,18 @@ Pick up the same project when you switch AI tools. OnwardDesk carries selected d
 
 A local pilot verified that Antigravity (AGY) could save a handoff and Codex could restore and use the project files, notes, and Markdown skill in a separate workspace.
 
+## Docker Compose example
+
+Download the image for your server from [GitHub Actions](https://github.com/zacklz/onwarddesk/actions/workflows/docker.yml) and extract the outer artifact ZIP. Save [compose.example.yaml](compose.example.yaml) next to the resulting image archive and run the commands below, substituting the ARM64 archive when applicable.
+
+~~~sh
+docker load -i onwarddesk-linux-amd64.tar.gz
+export ONWARDDESK_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+docker compose -f compose.example.yaml up -d --wait
+~~~
+
+The default bind address is `127.0.0.1:8741`. See the [Docker guide](docs/docker.md) for remote access and building from source.
+
 ## Quick start
 
 You'll need Python 3.9 or later. Run these commands from the OnwardDesk checkout. The example assumes `~/my-project` contains `notes/progress.md`, `materials/notes.md`, and `.agents/skills/project-review/SKILL.md`. Adjust the paths to match your project.

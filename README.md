@@ -12,6 +12,42 @@
 
 已验证从 Antigravity（AGY）保存，到 Codex 在另一工作目录恢复并使用项目资料、记忆和 Markdown 技能。
 
+## Docker Compose 示例
+
+下载 [Docker 镜像包](https://github.com/zacklz/onwarddesk/actions/workflows/docker.yml)并解压 Actions 下载外层的 ZIP。选择与你的服务器匹配的 AMD64 或 ARM64 镜像。下面以 AMD64 为例。
+
+将下方配置保存为 `compose.example.yaml`，或直接下载 [compose.example.yaml](compose.example.yaml)。
+
+~~~yaml
+services:
+  onwarddesk:
+    image: onwarddesk:local
+    restart: unless-stopped
+    environment:
+      ONWARDDESK_TOKEN: "${ONWARDDESK_TOKEN:?Set ONWARDDESK_TOKEN to a secure random token}"
+    ports:
+      - "127.0.0.1:8741:8741"
+    volumes:
+      - onwarddesk-data:/data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  onwarddesk-data:
+~~~
+
+在配置文件所在目录导入镜像、设置服务令牌并启动。
+
+~~~sh
+docker load -i onwarddesk-linux-amd64.tar.gz
+export ONWARDDESK_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+docker compose -f compose.example.yaml up -d --wait
+~~~
+
+默认只在服务器本机的 `127.0.0.1:8741` 监听。跨设备访问和从源码构建的步骤见 [Docker 使用说明](docs/docker.md)。
+
 ## 快速上手
 
 需要 Python 3.9 或更新版本。在仓库目录中运行。示例假设 `~/my-project` 内已有 `notes/progress.md`、`materials/notes.md` 和 `.agents/skills/project-review/SKILL.md`，请按实际路径替换。

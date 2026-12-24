@@ -1,17 +1,25 @@
 # Docker 同步服务
 
-## 构建与启动
+## 使用已构建镜像
 
-需要 Docker 和 Docker Compose。在仓库目录中执行。
+从 [GitHub Actions 构建](https://github.com/zacklz/onwarddesk/actions/workflows/docker.yml)下载与你的服务器架构匹配的产物，解压外层 ZIP。把 [compose.example.yaml](../compose.example.yaml) 放在镜像包旁边。以下以 AMD64 为例。
+
+~~~sh
+docker load -i onwarddesk-linux-amd64.tar.gz
+export ONWARDDESK_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+docker compose -f compose.example.yaml up -d --wait
+~~~
+
+## 从源码构建
+
+需要 Docker 和 Docker Compose。在仓库目录中使用 [compose.yaml](../compose.yaml) 构建并启动。
 
 ~~~sh
 export ONWARDDESK_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 docker compose up -d --build --wait
 ~~~
 
-Compose 默认在服务器的 `127.0.0.1:8741` 提供服务。跨设备使用时，将服务接到私有 HTTPS 反向代理或加密隧道。使用同一服务的设备通过安全渠道共用令牌，客户端在环境变量 `ONWARDDESK_TOKEN` 中读取它。当前一个令牌可以访问该实例中的所有项目。
-
-`/healthz` 可检查服务是否就绪。可在 [GitHub Actions 构建](https://github.com/zacklz/onwarddesk/actions/workflows/docker.yml)下载架构对应的镜像包，然后用 `docker load -i onwarddesk-linux-amd64.tar.gz` 导入。导入后的镜像标签为 `onwarddesk:local`，可使用 `docker compose up -d --no-build --wait` 启动。
+两种方式都默认在服务器的 `127.0.0.1:8741` 提供服务，`/healthz` 可检查服务是否就绪。跨设备使用时，将服务接到私有 HTTPS 反向代理或加密隧道。使用同一服务的设备通过安全渠道共用令牌，客户端在环境变量 `ONWARDDESK_TOKEN` 中读取它。当前一个令牌可以访问该实例中的所有项目。
 
 ## 两台设备之间交接
 

@@ -1,0 +1,17 @@
+services:
+  onwarddesk:
+    image: onwarddesk:local
+    restart: unless-stopped
+    environment:
+      ONWARDDESK_TOKEN: "${ONWARDDESK_TOKEN:?Set ONWARDDESK_TOKEN to a secure random token}"
+    ports:
+      - "127.0.0.1:8741:8741"
+    volumes:
+      - onwarddesk-data:/data
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  onwarddesk-data:
