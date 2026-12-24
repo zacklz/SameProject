@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+import socket
 import subprocess
 import sys
 from urllib.error import HTTPError
@@ -31,23 +32,31 @@ def main():
     sender = args.directory / "sender"
     store = args.directory / "store"
 
-    def sync(command, *options):
-        result = subprocess.check_output(
+    def run(command, *options, server=args.server):
+        return subprocess.run(
             [sys.executable, str(CLI), command, "--project", PROJECT,
-             "--server", args.server, *map(str, options)],
+             "--server", server, *map(str, options)],
             timeout=30,
-            text=True,
+            capture_output=True, encoding="utf-8",
         )
-        return json.loads(result)
+    def sync(command, *options):
+        result = run(command, *options)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
 
     if args.phase == "upload":
         for relative, content in FIXTURE.items():
             file = sender / relative
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_text(content, encoding="utf-8")
-        saved = sync("save", "--store", store, "--workspace", sender, "--note", NOTE,
-                     "--file", FILE, "--skill", SKILL)
-        version = saved["version"]
+        options = ("--store", store, "--workspace", sender, "--note", NOTE, "--file", FILE, "--skill", SKILL)
+        with socket.socket() as offline:
+            offline.bind(("127.0.0.1", 0))
+            failed = run("save", *options, server=f"http://127.0.0.1:{offline.getsockname()[1]}")
+        assert failed.returncode == 1 and "Saved locally" in failed.stderr, failed.stderr
+        snapshot, = (store / PROJECT).iterdir()
+        version = snapshot.name
+        saved = sync("push", "--store", store, "--version", version)
         assert saved["uploaded"] and len(saved["files"]) == len(FIXTURE)
         assert sync("push", "--store", store, "--version", version)["version"] == version
         (args.directory / "version.txt").write_text(version, encoding="ascii")
@@ -67,7 +76,24 @@ def main():
             assert (receiver / relative).read_text(encoding="utf-8") == content
         historical = sync("open", "--into", args.directory / "historical", "--version", version)
         assert historical["version"] == version
-        print("Restored the saved files, memory, and skill from the running service.")
+        already_exists = args.directory / "existing"
+        already_exists.mkdir()
+        local = already_exists / "local.md"
+        local.write_text("Keep local edits.", encoding="utf-8")
+        preview = sync("open", "--into", already_exists, "--merge", "--dry-run")
+        assert preview["status"] == "planned" and set(preview["added"]) == set(FIXTURE)
+        assert list(already_exists.iterdir()) == [local]
+        merged = sync("open", "--into", already_exists, "--merge")
+        assert merged["status"] == "merged" and merged["version"] == version
+        for relative, content in FIXTURE.items():
+            assert (already_exists / relative).read_text(encoding="utf-8") == content
+        (already_exists / NOTE).write_text("Local progress\n", encoding="utf-8")
+        conflict = run("open", "--into", already_exists, "--merge")
+        assert conflict.returncode == 3, conflict.stderr
+        assert json.loads(conflict.stdout)["conflicts"][0]["path"] == NOTE
+        assert (already_exists / NOTE).read_text(encoding="utf-8") == "Local progress\n"
+        assert local.read_text(encoding="utf-8") == "Keep local edits."
+        print("Verified fresh restore, dry-run, existing workspace merge, and remote conflict handling.")
 
 
 if __name__ == "__main__":

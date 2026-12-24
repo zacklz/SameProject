@@ -3,13 +3,14 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
-from pathlib import Path, PurePosixPath
+import os
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
 import tempfile
 import uuid
 
-from workspace_fs import entry_stat, rename_new, workspace_lock, workspace_path
+from workspace_fs import entry_stat, open_regular_file, rename_new, workspace_lock, workspace_path
 
 
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
@@ -32,6 +33,12 @@ def relative_path(value):
     if any(part in {"", ".", ".."} for part in value.split("/")):
         raise ValueError(f"Use a relative project path: {value!r}")
     for part in path.parts:
+        if os.name == "nt" and (
+            any(char in part for char in '<>:"|?*')
+            or part.endswith((" ", "."))
+            or PureWindowsPath(part).is_reserved()
+        ):
+            raise ValueError(f"Invalid Windows project path: {value!r}")
         lower = part.casefold()
         if lower in RESTRICTED or lower.startswith((".env", "credentials.")):
             raise ValueError(f"Excluded from handoff: {value}")
@@ -57,7 +64,7 @@ def regular_file(root, relative):
 
 def file_digest(path):
     digest = hashlib.sha256()
-    with path.open("rb") as stream:
+    with open_regular_file(path) as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()

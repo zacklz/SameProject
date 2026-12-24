@@ -69,6 +69,16 @@ python3 sameproject.py open --store ~/sameproject-store --project my-project \
 
 在新目录 `~/project-resumed` 启动接手的 AI 工具，让它读取 `notes/progress.md` 并加载项目技能。需要打开旧版本时，为 `open` 加上 `--version 版本号`。
 
+### 接回已有项目目录
+
+```bash
+python3 sameproject.py open --store ~/sameproject-store --project my-project \
+  --into ~/existing-project --merge --dry-run
+```
+
+确认预览后去掉 `--dry-run`。有冲突时退出码为 `3`，并在项目目录旁保存双方文件与冲突报告。命令中断时，用同一项目重跑即可继续未完成的合并。[合并规则与恢复方式](docs/storage.md#恢复到现有目录)
+
+
 ## 同机与跨设备
 
 - **同机交接（已实现）**。用本地目录保存交接，按需恢复到新工作区。

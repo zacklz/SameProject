@@ -21,6 +21,8 @@ If the upload failed, use `push --store STORE --server URL --project PROJECT --v
 
 Use `open --project PROJECT --into NEW_WORKSPACE` with either `--server URL` or `--store STORE`. Use the configured service for a remote handoff. Add `--version VERSION` to retrieve an earlier handoff. Read the restored note and selected files, then report the next tasks and available skills.
 
+For an existing workspace, preview with `open --merge --dry-run` before applying `open --merge`. On exit code 3, report the conflicting paths and any saved report to the user. Preserve their local files. If an earlier merge was interrupted, rerun the same project with `open --merge` to resume the pending version before pulling new changes.
+
 Keep credentials, live session state, and unrelated materials out of handoffs. Portable skills can carry Markdown references. Enable host-specific plugins and hooks through their supported setup.
 
 [Setup guide](https://github.com/zacklz/sameproject/blob/main/docs/agent-setup.md)

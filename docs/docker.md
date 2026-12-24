@@ -45,6 +45,8 @@ python3 sameproject.py open --server https://sync.example.com \
   --project my-project --into ~/project-resumed
 ~~~
 
+要接回已有目录，将 `--into` 指向现有工作区并附加 `--merge --dry-run`。确认结果后移除 `--dry-run`。[合并与冲突规则](storage.md#恢复到现有目录)
+
 上传中断后，按照命令提示用 `push` 重试已存在的本地版本。
 
 ~~~sh

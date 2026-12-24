@@ -47,6 +47,9 @@ python3 sameproject.py open --store ~/sameproject-store --project my-project \
 
 Start the receiving AI tool in `~/project-resumed`. Ask it to read `notes/progress.md` and load the project skill. Pass `--version VERSION` to `open` to restore an earlier handoff.
 
+To resume in an existing workspace, use `open --merge --dry-run` to preview, then remove `--dry-run` to apply the changes. Matching files are skipped. Conflicts return exit code `3` and keep both copies with a report beside the workspace. Rerun the same project after an interruption to resume the pending merge.
+
+
 ## Local and cross-device use
 
 - **Local handoffs (available).** Save to a local directory and restore into a new workspace.

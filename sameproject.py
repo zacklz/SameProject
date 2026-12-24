@@ -2,11 +2,13 @@
 """Save and open SameProject handoffs locally or through a private sync server."""
 
 import argparse
+from contextlib import nullcontext
 import json
 from pathlib import Path
 
 import handoff
 import sync_transport
+from workspace_merge import MergeConflict, merge
 
 
 def save(args):
@@ -22,10 +24,15 @@ def save(args):
 
 
 def open_handoff(args):
-    if args.server is not None:
-        return sync_transport.pull(args)
-    manifest, files = handoff.load_snapshot(args.store, args.project, args.version)
-    return handoff.restore(manifest, files, args.into)
+    def source():
+        if args.server is not None:
+            return sync_transport.download_snapshot(args)
+        return nullcontext(handoff.load_snapshot(args.store, args.project, args.version))
+
+    if args.merge:
+        return merge(source, args.into, args.project, dry_run=args.dry_run, version=args.version)
+    with source() as (manifest, files):
+        return handoff.restore(manifest, files, args.into)
 
 
 def push(args):
@@ -50,6 +57,8 @@ def main():
     source.add_argument("--server")
     open_parser.add_argument("--into", type=Path, required=True)
     open_parser.add_argument("--version")
+    open_parser.add_argument("--merge", action="store_true", help="Merge safely into an existing workspace")
+    open_parser.add_argument("--dry-run", action="store_true", help="Preview --merge without changing files")
     open_parser.set_defaults(action=open_handoff)
 
     push_parser = commands.add_parser("push", help="Upload an existing local handoff")
@@ -63,8 +72,13 @@ def main():
         command.add_argument("--allow-http", action="store_true", help="Allow HTTP on a trusted network")
 
     args = parser.parse_args()
+    if args.command == "open" and args.dry_run and not args.merge:
+        open_parser.error("--dry-run requires --merge.")
     try:
         result = args.action(args)
+    except MergeConflict as error:
+        print(json.dumps(error.report, ensure_ascii=False, indent=2))
+        parser.exit(3, f"{Path(parser.prog).stem}: Workspace merge has conflicts. See the report.\n")
     except (OSError, ValueError) as error:
         parser.exit(1, f"{Path(parser.prog).stem}: {error}\n")
     print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -25,7 +25,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Test the local CLI
-        run: python3 -m unittest discover -s tests -v
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements-server.txt
+          .venv/bin/python -m unittest discover -s tests -v
       - name: Build
         run: docker build --pull --tag sameproject:local .
       - name: Verify upload and restore after container recreation
@@ -59,10 +62,23 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+  windows:
+    name: Test the Windows client
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python -m unittest discover -s tests -v
+
   publish:
     name: Publish to GitHub Container Registry
     if: github.ref == 'refs/heads/main'
-    needs: build
+    needs: [build, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

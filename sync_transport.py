@@ -1,18 +1,20 @@
 """Verified handoff bundles and HTTP transport."""
 
+from contextlib import contextmanager
 import hashlib
 import ipaddress
 import json
 import os
 from pathlib import Path
 import re
+import stat
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
-from handoff import check_version, file_digest, load_snapshot, restore, slug, validate_manifest
+from handoff import check_version, file_digest, load_snapshot, slug, validate_manifest
 
 
 MAX_BYTES = 100 * 1024 * 1024
@@ -68,7 +70,12 @@ def verify_bundle(path, project, version=None, workspace=None):
                 or manifest_info is None
                 or manifest_info.file_size > MAX_MANIFEST_BYTES
                 or sum(member.file_size for member in members) > MAX_BYTES
-                or any(member.compress_type != ZIP_STORED or member.flag_bits & 1 for member in members)
+                or any(
+                    member.compress_type != ZIP_STORED or member.flag_bits & 1 or member.is_dir()
+                    or (member.create_system == 3 and stat.S_IFMT(member.external_attr >> 16)
+                        not in {0, stat.S_IFREG})
+                    for member in members
+                )
             ):
                 raise ValueError("Invalid handoff bundle.")
             manifest = json.loads(archive.read(manifest_info))
@@ -158,7 +165,8 @@ def push(args, version=None):
     return {**manifest, "uploaded": True}
 
 
-def pull(args):
+@contextmanager
+def download_snapshot(args):
     version = check_version(args.version) if args.version is not None else None
     with TemporaryDirectory(prefix="sameproject-pull-") as directory:
         archive = Path(directory) / "handoff.zip"
@@ -169,4 +177,4 @@ def pull(args):
             with archive.open("wb") as output:
                 copy_limited(response, output)
         manifest, files = verify_bundle(archive, args.project, version, workspace)
-        return restore(manifest, [(path, workspace / path, digest) for path, digest in files], args.into)
+        yield manifest, [(path, workspace / path, digest) for path, digest in files]

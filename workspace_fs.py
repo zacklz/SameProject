@@ -21,6 +21,19 @@ def entry_stat(path):
     return info
 
 
+@contextmanager
+def open_regular_file(path):
+    original = entry_stat(path)
+    if original is None or not stat.S_ISREG(original.st_mode):
+        raise ValueError(f"File is missing or is not a regular file: {path}")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags), "rb") as file:
+        if not os.path.samestat(original, os.fstat(file.fileno())):
+            raise ValueError(f"File changed while opening: {path}")
+        yield file
+
+
 def workspace_path(path):
     absolute = Path(os.path.abspath(path))
     if not absolute.name:
@@ -94,3 +107,53 @@ def rename_new(source, destination):
     if result:
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code), destination)
+
+
+def sync_directory(directory):
+    if os.name == "nt":
+        return
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def link_into_workspace(source, root, relative, identity):
+    """Publish a completed file, without overwriting a concurrent addition."""
+    if os.name == "nt":
+        info = entry_stat(root)
+        if info is None or (info.st_dev, info.st_ino) != identity:
+            raise ValueError(f"Workspace changed while applying: {root}")
+        parent = root
+        for part in relative.parts[:-1]:
+            parent = parent / part
+            try:
+                parent.mkdir()
+            except FileExistsError:
+                pass
+            info = entry_stat(parent)
+            if info is None or not stat.S_ISDIR(info.st_mode):
+                raise NotADirectoryError(parent)
+        os.link(source, parent / relative.name)
+        return
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent_fd = os.open(root, flags)
+    try:
+        info = os.fstat(parent_fd)
+        if (info.st_dev, info.st_ino) != identity:
+            raise ValueError(f"Workspace changed while applying: {root}")
+        for part in relative.parts[:-1]:
+            try:
+                os.mkdir(part, dir_fd=parent_fd)
+                os.fsync(parent_fd)
+            except FileExistsError:
+                pass
+            next_fd = os.open(part, flags, dir_fd=parent_fd)
+            os.close(parent_fd)
+            parent_fd = next_fd
+        os.link(source, relative.name, dst_dir_fd=parent_fd)
+        os.fsync(parent_fd)
+    finally:
+        os.close(parent_fd)
