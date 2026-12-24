@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from flask import Flask, abort, request, send_file
 from waitress import serve
 
-from handoff import VERSION, check_version, file_digest, project_directory
+from handoff import check_version, file_digest, latest_version, project_directory
 from sync_transport import MAX_BYTES, access_token, copy_limited, verify_bundle
 
 
@@ -75,13 +75,11 @@ def create_app(data, token):
         try:
             directory = project_directory(projects, project)
             if version == "latest":
-                versions = [
-                    entry.stem for entry in directory.glob("*.zip")
-                    if VERSION.fullmatch(entry.stem) and entry.is_file() and not entry.is_symlink()
-                ]
-                if not versions:
+                version = latest_version(
+                    entry.stem for entry in directory.glob("*.zip") if not entry.is_symlink() and entry.is_file()
+                )
+                if version is None:
                     abort(404)
-                version = max(versions)
             else:
                 check_version(version)
         except ValueError:

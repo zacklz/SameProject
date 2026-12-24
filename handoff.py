@@ -1,6 +1,6 @@
 """SameProject handoff format and local storage."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
@@ -9,9 +9,12 @@ import shutil
 import tempfile
 import uuid
 
+from workspace_fs import entry_stat, rename_new, workspace_lock, workspace_path
+
 
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 VERSION = re.compile(r"[0-9]{8}T[0-9]{12}Z-[0-9a-f]{12}")
+VERSION_CLOCK_SKEW = timedelta(minutes=5)
 RESTRICTED = {".git", ".ssh", ".aws", "node_modules", "secrets", "credentials", "auth.json"}
 RESTRICTED_SUFFIXES = {".key", ".pem", ".p12", ".pfx", ".sqlite", ".sqlite3", ".db"}
 
@@ -41,8 +44,7 @@ def checked_path(root, relative):
     path = root
     for part in relative.parts:
         path = path / part
-        if path.is_symlink():
-            raise ValueError(f"Use a regular path inside the workspace: {relative}")
+        entry_stat(path)
     return path
 
 
@@ -139,10 +141,32 @@ def save(args):
     return manifest
 
 
-def check_version(version):
+def version_time(version, *, now=None):
     if not isinstance(version, str) or not VERSION.fullmatch(version):
         raise ValueError("Invalid handoff version.")
+    try:
+        timestamp = datetime.strptime(version.split("-")[0], "%Y%m%dT%H%M%S%fZ").replace(tzinfo=timezone.utc)
+    except ValueError as error:
+        raise ValueError("Invalid UTC timestamp in handoff version.") from error
+    if timestamp - (now if now is not None else datetime.now(timezone.utc)) > VERSION_CLOCK_SKEW:
+        raise ValueError("Handoff version is more than five minutes in the future. Check the device clocks.")
+    return timestamp
+
+
+def check_version(version):
+    version_time(version)
     return version
+
+
+def latest_version(versions):
+    now = datetime.now(timezone.utc)
+    candidates = []
+    for version in versions:
+        try:
+            candidates.append((version_time(version, now=now), version))
+        except ValueError:
+            continue
+    return max(candidates)[1] if candidates else None
 
 
 def validate_manifest(manifest, project, version):
@@ -190,10 +214,12 @@ def validate_manifest(manifest, project, version):
 def load_snapshot(store, project, version=None):
     directory = project_directory(store, project)
     if version is None:
-        versions = [p.name for p in directory.iterdir() if VERSION.fullmatch(p.name)]
-        if not versions:
+        version = latest_version(
+            p.name for p in directory.iterdir()
+            if not p.is_symlink() and p.is_dir() and (p / "manifest.json").is_file()
+        )
+        if version is None:
             raise ValueError(f"No handoffs saved for {project}.")
-        version = max(versions)
     snapshot = checked_path(directory, PurePosixPath(check_version(version)))
     manifest_file = regular_file(snapshot, PurePosixPath("manifest.json"))
     manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
@@ -205,7 +231,7 @@ def load_snapshot(store, project, version=None):
 
 
 def restore(manifest, files, destination):
-    destination = destination.absolute()
+    destination = workspace_path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".open-", dir=destination.parent) as stage:
         workspace = Path(stage) / "workspace"
@@ -217,14 +243,9 @@ def restore(manifest, files, destination):
             if file_digest(target) != expected:
                 raise ValueError(f"File verification failed: {relative}")
 
-        # Serialize writes to the same destination. Publishing a new path works
-        # on platforms where rename cannot replace an existing directory.
-        lock = destination.with_name(f".{destination.name}.sameproject-lock")
-        lock.mkdir(mode=0o700)
-        try:
-            if destination.exists() or destination.is_symlink():
-                raise FileExistsError(f"Workspace already exists: {destination}")
-            workspace.rename(destination)
-        finally:
-            lock.rmdir()
+        with workspace_lock(destination):
+            try:
+                rename_new(workspace, destination)
+            except FileExistsError as error:
+                raise FileExistsError(f"Workspace already exists: {destination}") from error
     return {**manifest, "workspace": str(destination)}
