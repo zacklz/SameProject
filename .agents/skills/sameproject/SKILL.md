@@ -5,12 +5,22 @@ description: Save progress for another AI tool or open an existing SameProject h
 
 # SameProject
 
-When the user asks to save progress, use the agreed project ID and handoff store. Write a short Markdown note with decisions, open work, and paths to relevant materials. Ask only if the project or shared destination is ambiguous.
+Use `python3 ~/.local/share/sameproject/sameproject.py` as the client, or use the user's registered checkout path. The CLI requires Python 3.9 or newer. If unavailable, use the repository link in the setup guide to locate the full client checkout.
 
-Run `python3 sameproject.py save --store STORE --project PROJECT --workspace WORKSPACE --note NOTE`. Add `--file RELATIVE_PATH` for each selected project file and `--skill .agents/skills/NAME` for each selected Markdown skill. Report the version from the result.
+For a shared server, use its URL from `SAMEPROJECT_SERVER` as `--server "$SAMEPROJECT_SERVER"`, or use the service URL the user provided. The client reads `SAMEPROJECT_TOKEN` from the agent's process environment. Ask the user to configure a missing token in that environment. Never display or ask for its value in chat.
 
-To resume work, use `python3 sameproject.py open --store STORE --project PROJECT --into NEW_WORKSPACE`. Add `--version VERSION` to open a specific handoff. Read its note, open the relevant materials, and use the restored project's skills. Report what you can verify and which dependencies are missing. Skills can carry Markdown references. Enable host-specific plugins and hooks through their own supported setup.
+## Save progress
 
-Use the files selected for this handoff. Keep account credentials, live session state, and unrelated files in their original locations.
+Use the user's project ID, selected project files, and requested destination. Write a short Markdown note with decisions, open work, and relevant relative paths. Default the local handoff store to `~/sameproject-store` unless the user has chosen one.
 
-For a configured sync server, add `--server URL` to `save` and keep `--store` for recovery. If upload fails, retry the same version with `push --store STORE --server URL --project PROJECT --version VERSION`. For `open`, use `--server URL` in place of `--store`. Use the existing `SAMEPROJECT_TOKEN` environment variable without displaying it.
+Run `save --store STORE --project PROJECT --workspace WORKSPACE --note NOTE`. Add `--file RELATIVE_PATH` for each selected project file and `--skill .agents/skills/NAME` for each selected portable skill. Add `--server URL` to upload to the configured service. Report the saved version and whether upload succeeded.
+
+If the upload failed, use `push --store STORE --server URL --project PROJECT --version VERSION` to retry the same version.
+
+## Resume work
+
+Use `open --project PROJECT --into NEW_WORKSPACE` with either `--server URL` or `--store STORE`. Use the configured service for a remote handoff. Add `--version VERSION` to retrieve an earlier handoff. Read the restored note and selected files, then report the next tasks and available skills.
+
+Keep credentials, live session state, and unrelated materials out of handoffs. Portable skills can carry Markdown references. Enable host-specific plugins and hooks through their supported setup.
+
+[Setup guide](https://github.com/zacklz/sameproject/blob/main/docs/agent-setup.md)

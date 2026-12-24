@@ -55,6 +55,8 @@ docker compose -f compose.example.yaml up -d --wait
 
 ## 快速上手
 
+安装到 Codex、Antigravity 或 WorkBuddy 并连接同步服务，见[技能安装与使用](docs/agent-setup.md)。
+
 需要 Python 3.9 或更新版本。在仓库目录中运行。示例假设 `~/my-project` 内已有 `notes/progress.md`、`materials/notes.md` 和 `.agents/skills/project-review/SKILL.md`，请按实际路径替换。
 
 ~~~sh

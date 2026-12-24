@@ -33,6 +33,8 @@ The default bind address is `127.0.0.1:8741`. See the [Docker guide](docs/docker
 
 ## Quick start
 
+See [Agent setup](docs/agent-setup.md) (Chinese) for skill installation and connecting to a sync server.
+
 You'll need Python 3.9 or later. Run these commands from the SameProject checkout. The example assumes `~/my-project` contains `notes/progress.md`, `materials/notes.md`, and `.agents/skills/project-review/SKILL.md`. Adjust the paths to match your project.
 
 ~~~sh
