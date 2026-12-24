@@ -25,3 +25,9 @@ Updates carry a base version and a request ID. When two people change the same f
 - Save a product plan with a spreadsheet or document link in Antigravity. Open it in Codex and verify that the decisions, open tasks, and original files are available.
 - Install one custom skill package in clean environments for both tools and record which components work.
 - For the private service, verify concurrent updates, offline retries, project access, and version recovery.
+
+## Local MVP boundary
+
+Save publishes a new version in a user-selected store. Each version includes a manifest, one Markdown handoff note, selected project files, and portable Markdown skills. Open checks the file contents and restores a fresh workspace, where skills live under `.agents/skills/`. The store is a local directory. Authentication and network transport belong to the private service milestone.
+
+Pilot workspaces and handoffs contain user materials. Keep them in a user-controlled store outside the public source repository.

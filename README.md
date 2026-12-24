@@ -12,11 +12,27 @@ Save your progress after planning a campaign in Antigravity. Open the same proje
 
 Tools on the same computer can open your existing folders. Across devices, an optional private service would provide handoff notes, selected files, and reusable skill packages. Links to documents, designs, and code take you to the originals.
 
+## Try the local MVP
+
+OnwardDesk requires Python 3.9 or newer and uses the standard library. Run these commands from the OnwardDesk checkout, replacing the example paths with yours.
+
+~~~sh
+python3 onwarddesk.py save --store ~/onwarddesk-store --project campaign \
+  --workspace ~/campaign --note notes/progress.md \
+  --file materials/brief.md --skill .agents/skills/product-review
+python3 onwarddesk.py open --store ~/onwarddesk-store --project campaign \
+  --into ~/campaign-resumed
+~~~
+
+Save includes only the note, files, and skills you list. Open verifies the recorded file checksums and creates a new workspace. Start the receiving AI tool in that workspace to read the note and discover the restored skill. Add `--version` to open an earlier handoff.
+
+The portable skill format is a `SKILL.md` with optional Markdown files in `references/`. Set up host-specific plugins, scripts, hooks, and account connections through the target tool. [OnwardDesk workflow skill](.agents/skills/onwarddesk/SKILL.md)
+
+Run the local checks with `python3 -m unittest discover -s tests -v`.
+
 ## Project status
 
-OnwardDesk is in the design stage. The first milestone is handing off a product planning project between two AI tools.
-
-[Design and first milestone](docs/design.md)
+The local MVP is implemented. Cross-device sharing through a private service is planned. [Design and first milestone](docs/design.md)
 
 ## 中文简介
 
