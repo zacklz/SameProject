@@ -1,9 +1,9 @@
 services:
   onwarddesk:
-    image: onwarddesk:local
+    image: sameproject:local
     restart: unless-stopped
     environment:
-      ONWARDDESK_TOKEN: "${ONWARDDESK_TOKEN:?Set ONWARDDESK_TOKEN to a secure random token}"
+      SAMEPROJECT_TOKEN: "${SAMEPROJECT_TOKEN:-${ONWARDDESK_TOKEN:?Set SAMEPROJECT_TOKEN to a secure random token}}"
     ports:
       - "127.0.0.1:8741:8741"
     volumes:

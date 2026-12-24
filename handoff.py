@@ -1,4 +1,4 @@
-"""OnwardDesk handoff format and local storage."""
+"""SameProject handoff format and local storage."""
 
 from datetime import datetime, timezone
 import hashlib

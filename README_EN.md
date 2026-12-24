@@ -1,8 +1,8 @@
-# OnwardDesk
+# SameProject
 
 [简体中文](README.md) · **English**
 
-Pick up the same project when you switch AI tools. OnwardDesk carries selected documents, spreadsheets, code, and other project files along with project notes, open tasks, and the skills you need.
+Pick up the same project when you switch AI tools. SameProject carries selected documents, spreadsheets, code, and other project files along with project notes, open tasks, and the skills you need.
 
 ## Key features
 
@@ -14,11 +14,11 @@ A local pilot verified that Antigravity (AGY) could save a handoff and Codex cou
 
 ## Docker Compose example
 
-Download the image for your server from [GitHub Actions](https://github.com/zacklz/onwarddesk/actions/workflows/docker.yml) and extract the outer artifact ZIP. Save [compose.example.yaml](compose.example.yaml) next to the resulting image archive and run the commands below, substituting the ARM64 archive when applicable.
+Download the image for your server from [GitHub Actions](https://github.com/zacklz/sameproject/actions/workflows/docker.yml) and extract the outer artifact ZIP. Save [compose.example.yaml](compose.example.yaml) next to the resulting image archive and run the commands below, substituting the ARM64 archive when applicable.
 
 ~~~sh
-docker load -i onwarddesk-linux-amd64.tar.gz
-export ONWARDDESK_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+docker load -i sameproject-linux-amd64.tar.gz
+export SAMEPROJECT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 docker compose -f compose.example.yaml up -d --wait
 ~~~
 
@@ -26,13 +26,13 @@ The default bind address is `127.0.0.1:8741`. See the [Docker guide](docs/docker
 
 ## Quick start
 
-You'll need Python 3.9 or later. Run these commands from the OnwardDesk checkout. The example assumes `~/my-project` contains `notes/progress.md`, `materials/notes.md`, and `.agents/skills/project-review/SKILL.md`. Adjust the paths to match your project.
+You'll need Python 3.9 or later. Run these commands from the SameProject checkout. The example assumes `~/my-project` contains `notes/progress.md`, `materials/notes.md`, and `.agents/skills/project-review/SKILL.md`. Adjust the paths to match your project.
 
 ~~~sh
-python3 onwarddesk.py save --store ~/onwarddesk-store --project my-project \
+python3 sameproject.py save --store ~/sameproject-store --project my-project \
   --workspace ~/my-project --note notes/progress.md \
   --file materials/notes.md --skill .agents/skills/project-review
-python3 onwarddesk.py open --store ~/onwarddesk-store --project my-project \
+python3 sameproject.py open --store ~/sameproject-store --project my-project \
   --into ~/project-resumed
 ~~~
 
@@ -45,6 +45,6 @@ Start the receiving AI tool in `~/project-resumed`. Ask it to read `notes/progre
 
 Portable skills include a `SKILL.md` and optional Markdown under `references/`. Configure native plugins, scripts, hooks, and account connections in the receiving tool.
 
-[Workflow skill](.agents/skills/onwarddesk/SKILL.md) · [Design](docs/design.md)
+[Workflow skill](.agents/skills/sameproject/SKILL.md) · [Design](docs/design.md)
 
 Run the local tests with `python3 -m unittest discover -s tests -v`.

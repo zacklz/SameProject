@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 from urllib.request import urlopen
 
 
-CLI = Path(__file__).resolve().parents[1] / "onwarddesk.py"
+CLI = Path(__file__).resolve().parents[1] / "sameproject.py"
 PROJECT = "handoff-smoke"
 NOTE = "memory/progress.md"
 FILE = "materials/样本.csv"

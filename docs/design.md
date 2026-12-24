@@ -1,4 +1,4 @@
-# OnwardDesk design
+# SameProject design
 
 ## Handing off a project
 

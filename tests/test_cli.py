@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 
-CLI = Path(__file__).resolve().parents[1] / "onwarddesk.py"
+CLI = Path(__file__).resolve().parents[1] / "sameproject.py"
 
 
 class HandoffTest(unittest.TestCase):

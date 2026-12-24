@@ -1,6 +1,6 @@
 # 同步目录
 
-OnwardDesk 按项目保存交接。每次保存生成一个独立版本，包含你选定的资料、一个 Markdown 交接笔记和所需的 Markdown 技能。
+SameProject 按项目保存交接。每次保存生成一个独立版本，包含你选定的资料、一个 Markdown 交接笔记和所需的 Markdown 技能。
 
 容器内的 `/data` 由 Compose 数据卷持久保存。
 

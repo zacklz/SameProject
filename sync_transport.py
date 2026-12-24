@@ -22,9 +22,9 @@ CHUNK_BYTES = 1024 * 1024
 
 
 def access_token():
-    token = os.environ.get("ONWARDDESK_TOKEN", "")
+    token = os.environ.get("SAMEPROJECT_TOKEN") or os.environ.get("ONWARDDESK_TOKEN", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
-        raise ValueError("Set ONWARDDESK_TOKEN to a URL-safe token of at least 32 characters.")
+        raise ValueError("Set SAMEPROJECT_TOKEN to a URL-safe token of at least 32 characters.")
     return token
 
 
@@ -145,7 +145,7 @@ def request_handoff(args, version, body=None, size=None):
 
 def push(args, version=None):
     manifest, files = load_snapshot(args.store, args.project, version)
-    with TemporaryDirectory(prefix="onwarddesk-push-") as directory:
+    with TemporaryDirectory(prefix="sameproject-push-") as directory:
         archive = Path(directory) / "handoff.zip"
         pack_bundle(archive, manifest, files)
         with archive.open("rb") as body:
@@ -160,7 +160,7 @@ def push(args, version=None):
 
 def pull(args):
     version = check_version(args.version) if args.version is not None else None
-    with TemporaryDirectory(prefix="onwarddesk-pull-") as directory:
+    with TemporaryDirectory(prefix="sameproject-pull-") as directory:
         archive = Path(directory) / "handoff.zip"
         workspace = Path(directory) / "workspace"
         with request_handoff(args, version or "latest") as response:

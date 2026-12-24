@@ -2,11 +2,11 @@
 
 ## 使用已构建镜像
 
-从 [GitHub Actions 构建](https://github.com/zacklz/onwarddesk/actions/workflows/docker.yml)下载与你的服务器架构匹配的产物，解压外层 ZIP。把 [compose.example.yaml](../compose.example.yaml) 放在镜像包旁边。以下以 AMD64 为例。
+从 [GitHub Actions 构建](https://github.com/zacklz/sameproject/actions/workflows/docker.yml)下载与你的服务器架构匹配的产物，解压外层 ZIP。把 [compose.example.yaml](../compose.example.yaml) 放在镜像包旁边。以下以 AMD64 为例。
 
 ~~~sh
-docker load -i onwarddesk-linux-amd64.tar.gz
-export ONWARDDESK_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+docker load -i sameproject-linux-amd64.tar.gz
+export SAMEPROJECT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 docker compose -f compose.example.yaml up -d --wait
 ~~~
 
@@ -15,18 +15,18 @@ docker compose -f compose.example.yaml up -d --wait
 需要 Docker 和 Docker Compose。在仓库目录中使用 [compose.yaml](../compose.yaml) 构建并启动。
 
 ~~~sh
-export ONWARDDESK_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+export SAMEPROJECT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 docker compose up -d --build --wait
 ~~~
 
-两种方式都默认在服务器的 `127.0.0.1:8741` 提供服务，`/healthz` 可检查服务是否就绪。跨设备使用时，将服务接到私有 HTTPS 反向代理或加密隧道。使用同一服务的设备通过安全渠道共用令牌，客户端在环境变量 `ONWARDDESK_TOKEN` 中读取它。当前一个令牌可以访问该实例中的所有项目。
+两种方式都默认在服务器的 `127.0.0.1:8741` 提供服务，`/healthz` 可检查服务是否就绪。跨设备使用时，将服务接到私有 HTTPS 反向代理或加密隧道。使用同一服务的设备通过安全渠道共用令牌，客户端在环境变量 `SAMEPROJECT_TOKEN` 中读取它。当前一个令牌可以访问该实例中的所有项目。
 
 ## 两台设备之间交接
 
-在保存端保留本地存储，添加 `--server` 后会上传同一份版本。两端都从 OnwardDesk 仓库目录运行以下命令，或使用客户端脚本的实际路径。
+在保存端保留本地存储，添加 `--server` 后会上传同一份版本。两端都从 SameProject 仓库目录运行以下命令，或使用客户端脚本的实际路径。
 
 ~~~sh
-python3 onwarddesk.py save --store ~/onwarddesk-store --project my-project \
+python3 sameproject.py save --store ~/sameproject-store --project my-project \
   --workspace ~/my-project --note notes/progress.md --file materials/notes.md \
   --skill .agents/skills/project-review --server https://sync.example.com
 ~~~
@@ -34,14 +34,14 @@ python3 onwarddesk.py save --store ~/onwarddesk-store --project my-project \
 在接手端，从同一服务取回资料到新的工作目录。
 
 ~~~sh
-python3 onwarddesk.py open --server https://sync.example.com \
+python3 sameproject.py open --server https://sync.example.com \
   --project my-project --into ~/project-resumed
 ~~~
 
 上传中断后，按照命令提示用 `push` 重试已存在的本地版本。
 
 ~~~sh
-python3 onwarddesk.py push --store ~/onwarddesk-store --server https://sync.example.com \
+python3 sameproject.py push --store ~/sameproject-store --server https://sync.example.com \
   --project my-project --version <版本号>
 ~~~
 
@@ -50,3 +50,7 @@ python3 onwarddesk.py push --store ~/onwarddesk-store --server https://sync.exam
 ## 数据存放
 
 持久卷在容器内挂载到 `/data`。详见[同步目录](storage.md)。
+
+## 从旧名称升级
+
+在原 Compose 项目目录升级可以继续使用已有容器存储卷。客户端也可继续使用原本的 `--store` 路径和旧版 `ONWARDDESK_TOKEN` 环境变量。新的命令入口为 `python3 sameproject.py`。

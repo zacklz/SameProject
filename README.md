@@ -1,8 +1,8 @@
-# OnwardDesk
+# SameProject
 
 **简体中文** · [English](README_EN.md)
 
-换一套 AI 工具，也能继续同一个项目。OnwardDesk 把选中的文档、表格、代码等项目资料，连同项目记忆、待办和所需技能一起交接。
+换一套 AI 工具，也能继续同一个项目。SameProject 把选中的文档、表格、代码等项目资料，连同项目记忆、待办和所需技能一起交接。
 
 ## 核心功能
 
@@ -14,17 +14,17 @@
 
 ## Docker Compose 示例
 
-下载 [Docker 镜像包](https://github.com/zacklz/onwarddesk/actions/workflows/docker.yml)并解压 Actions 下载外层的 ZIP。选择与你的服务器匹配的 AMD64 或 ARM64 镜像。下面以 AMD64 为例。
+下载 [Docker 镜像包](https://github.com/zacklz/sameproject/actions/workflows/docker.yml)。打开最近一次成功运行，在页面底部的 **Artifacts** 下载并解压 ZIP。选择与你的服务器匹配的 AMD64 或 ARM64 镜像。下面以 AMD64 为例。
 
 将下方配置保存为 `compose.example.yaml`，或直接下载 [compose.example.yaml](compose.example.yaml)。
 
 ~~~yaml
 services:
   onwarddesk:
-    image: onwarddesk:local
+    image: sameproject:local
     restart: unless-stopped
     environment:
-      ONWARDDESK_TOKEN: "${ONWARDDESK_TOKEN:?Set ONWARDDESK_TOKEN to a secure random token}"
+      SAMEPROJECT_TOKEN: "${SAMEPROJECT_TOKEN:-${ONWARDDESK_TOKEN:?Set SAMEPROJECT_TOKEN to a secure random token}}"
     ports:
       - "127.0.0.1:8741:8741"
     volumes:
@@ -41,8 +41,8 @@ volumes:
 在配置文件所在目录导入镜像、设置服务令牌并启动。
 
 ~~~sh
-docker load -i onwarddesk-linux-amd64.tar.gz
-export ONWARDDESK_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+docker load -i sameproject-linux-amd64.tar.gz
+export SAMEPROJECT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
 docker compose -f compose.example.yaml up -d --wait
 ~~~
 
@@ -53,10 +53,10 @@ docker compose -f compose.example.yaml up -d --wait
 需要 Python 3.9 或更新版本。在仓库目录中运行。示例假设 `~/my-project` 内已有 `notes/progress.md`、`materials/notes.md` 和 `.agents/skills/project-review/SKILL.md`，请按实际路径替换。
 
 ~~~sh
-python3 onwarddesk.py save --store ~/onwarddesk-store --project my-project \
+python3 sameproject.py save --store ~/sameproject-store --project my-project \
   --workspace ~/my-project --note notes/progress.md \
   --file materials/notes.md --skill .agents/skills/project-review
-python3 onwarddesk.py open --store ~/onwarddesk-store --project my-project \
+python3 sameproject.py open --store ~/sameproject-store --project my-project \
   --into ~/project-resumed
 ~~~
 
@@ -69,6 +69,6 @@ python3 onwarddesk.py open --store ~/onwarddesk-store --project my-project \
 
 当前支持 `SKILL.md` 和 `references/` 中的 Markdown。原生插件、脚本、hooks 和账户授权由接手工具配置。
 
-[工作流技能](.agents/skills/onwarddesk/SKILL.md) · [设计说明（English）](docs/design.md)
+[工作流技能](.agents/skills/sameproject/SKILL.md) · [设计说明（English）](docs/design.md)
 
 运行本地测试：`python3 -m unittest discover -s tests -v`。
