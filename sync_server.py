@@ -96,5 +96,5 @@ def create_app(data, token):
 
 if __name__ == "__main__":
     token = access_token()
-    app = create_app(Path(os.environ.get("SAMEPROJECT_DATA") or os.environ.get("ONWARDDESK_DATA", "/data")), token)
+    app = create_app(Path(os.environ.get("SAMEPROJECT_DATA", "/data")), token)
     serve(app, host="0.0.0.0", port=8741, max_request_body_size=MAX_BYTES)

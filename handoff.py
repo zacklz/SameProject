@@ -219,7 +219,7 @@ def restore(manifest, files, destination):
 
         # Serialize writes to the same destination. Publishing a new path works
         # on platforms where rename cannot replace an existing directory.
-        lock = destination.with_name(f".{destination.name}.onwarddesk-lock")
+        lock = destination.with_name(f".{destination.name}.sameproject-lock")
         lock.mkdir(mode=0o700)
         try:
             if destination.exists() or destination.is_symlink():

@@ -26,22 +26,22 @@ docker pull ghcr.io/zacklz/sameproject:latest
 
 ~~~yaml
 services:
-  onwarddesk:
+  sameproject:
     image: ghcr.io/zacklz/sameproject:latest
     restart: unless-stopped
     environment:
-      SAMEPROJECT_TOKEN: "${SAMEPROJECT_TOKEN:-${ONWARDDESK_TOKEN:-}}"
+      SAMEPROJECT_TOKEN: "${SAMEPROJECT_TOKEN:?Set SAMEPROJECT_TOKEN to a secure random token}"
     ports:
       - "127.0.0.1:8741:8741"
     volumes:
-      - onwarddesk-data:/data
+      - sameproject-data:/data
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
 
 volumes:
-  onwarddesk-data:
+  sameproject-data:
 ~~~
 
 在配置文件所在目录设置令牌并启动。

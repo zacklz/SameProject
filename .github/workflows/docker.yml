@@ -36,8 +36,6 @@ jobs:
           echo "::add-mask::$SAMEPROJECT_TOKEN"
           export SAMEPROJECT_TOKEN
           docker compose -f compose.example.yaml config --quiet
-          env -u SAMEPROJECT_TOKEN ONWARDDESK_TOKEN="$SAMEPROJECT_TOKEN" docker compose config --format json |
-            python3 -c 'import json, sys; assert len(json.load(sys.stdin)["services"]["onwarddesk"]["environment"]["SAMEPROJECT_TOKEN"]) >= 32'
           trap 'if [ $? -ne 0 ]; then docker compose logs --no-color; fi' EXIT
           test_dir="$(mktemp -d)"
           docker compose up -d --no-build --wait --wait-timeout 45

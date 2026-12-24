@@ -22,7 +22,7 @@ CHUNK_BYTES = 1024 * 1024
 
 
 def access_token():
-    token = os.environ.get("SAMEPROJECT_TOKEN") or os.environ.get("ONWARDDESK_TOKEN", "")
+    token = os.environ.get("SAMEPROJECT_TOKEN", "")
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
         raise ValueError("Set SAMEPROJECT_TOKEN to a URL-safe token of at least 32 characters.")
     return token

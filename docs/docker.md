@@ -58,6 +58,6 @@ python3 sameproject.py push --store ~/sameproject-store --server https://sync.ex
 
 持久卷在容器内挂载到 `/data`。详见[同步目录](storage.md)。
 
-## 从旧名称升级
+## 复用已有数据卷
 
-在原 Compose 项目目录升级可以继续使用已有容器存储卷。客户端也可继续使用原本的 `--store` 路径和旧版 `ONWARDDESK_TOKEN` 环境变量。新的命令入口为 `python3 sameproject.py`。
+更新已部署的实例时，先备份并记录现有数据卷的实际名称，再停止旧容器。在新 Compose 文件的 `volumes.sameproject-data` 下设置 `external: true` 和 `name: 实际数据卷名`，让新容器挂载原数据卷。在 `SAMEPROJECT_TOKEN` 中沿用原令牌值。客户端可以继续使用原本的 `--store` 路径。
