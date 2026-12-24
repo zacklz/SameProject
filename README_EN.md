@@ -2,7 +2,9 @@
 
 [简体中文](README.md) · **English**
 
-Pick up the same project when you switch AI tools. SameProject carries selected documents, spreadsheets, code, and other project files along with project notes, open tasks, and the skills you need.
+Ever run out of Codex credits, switch to Antigravity or WorkBuddy, and have to explain the whole project again while your new assistant goes through the same files?
+
+SameProject carries the files you select, your latest progress, open tasks, and portable skills into the next workspace. Open the project and pick up where you left off.
 
 ## Key features
 
