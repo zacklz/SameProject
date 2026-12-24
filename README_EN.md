@@ -2,9 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-Pick up where you left off when you switch AI tools.
-
-Finish a round of product planning in Antigravity (AGY) and save the project files, decisions, open tasks, and skills you need. Open the restored workspace in Codex and keep going.
+Pick up the same project when you switch AI tools. OnwardDesk carries selected documents, spreadsheets, code, and other project files along with project notes, open tasks, and the skills you need.
 
 ## Key features
 
@@ -12,27 +10,28 @@ Finish a round of product planning in Antigravity (AGY) and save the project fil
 - **Open a project.** Verify the files and restore them in a new workspace. The receiving tool can discover the restored skills under `.agents/skills/`.
 - **Reopen an earlier version.** Use the version ID to recover the files and decisions from that handoff.
 
-## Verified handoff
-
-In a local pilot, AGY saved seven files, and Codex resumed in a different directory. Codex read 12 clicks from a sample of 40 in the spreadsheet, calculated a 30% click rate, recovered the open decision from the handoff note, and applied a restored PRD rule to its recommendation. The project materials and notes were fictional.
+A local pilot verified that Antigravity (AGY) could save a handoff and Codex could restore and use the project files, notes, and Markdown skill in a separate workspace.
 
 ## Quick start
 
-You'll need Python 3.9 or later. Run these commands from the OnwardDesk checkout. The example assumes `~/campaign` contains `notes/progress.md`, `materials/brief.md`, and `.agents/skills/product-review/SKILL.md`. Adjust the paths to match your project.
+You'll need Python 3.9 or later. Run these commands from the OnwardDesk checkout. The example assumes `~/my-project` contains `notes/progress.md`, `materials/notes.md`, and `.agents/skills/project-review/SKILL.md`. Adjust the paths to match your project.
 
 ~~~sh
-python3 onwarddesk.py save --store ~/onwarddesk-store --project campaign \
-  --workspace ~/campaign --note notes/progress.md \
-  --file materials/brief.md --skill .agents/skills/product-review
-python3 onwarddesk.py open --store ~/onwarddesk-store --project campaign \
-  --into ~/campaign-resumed
+python3 onwarddesk.py save --store ~/onwarddesk-store --project my-project \
+  --workspace ~/my-project --note notes/progress.md \
+  --file materials/notes.md --skill .agents/skills/project-review
+python3 onwarddesk.py open --store ~/onwarddesk-store --project my-project \
+  --into ~/project-resumed
 ~~~
 
-Start the receiving AI tool in `~/campaign-resumed`. Ask it to read `notes/progress.md` and load the project skill. Pass `--version VERSION` to `open` to restore an earlier handoff.
+Start the receiving AI tool in `~/project-resumed`. Ask it to read `notes/progress.md` and load the project skill. Pass `--version VERSION` to `open` to restore an earlier handoff.
 
-## Current scope
+## Local and cross-device use
 
-The MVP stores handoffs in a local directory. Portable skills include a `SKILL.md` and optional Markdown files under `references/`. Configure native plugins, scripts, hooks, and account connections in the receiving tool. A private service for cross-device handoffs is planned.
+- **Local handoffs (available).** Save to a local directory and restore into a new workspace.
+- **Cross-device sync (planned).** Run a Docker container on a NAS or server. A persistent volume holds selected files, notes, and skill packages. Clients upload and retrieve handoffs through the service.
+
+Portable skills include a `SKILL.md` and optional Markdown under `references/`. Configure native plugins, scripts, hooks, and account connections in the receiving tool.
 
 [Workflow skill](.agents/skills/onwarddesk/SKILL.md) · [Design](docs/design.md)
 
