@@ -1,27 +1,27 @@
-# 续作设计
+# OnwardDesk design
 
-## 一次交接
+## Handing off a project
 
-1. 保存进展时，记录已确认的决策、未完成的事项、相关资料位置和使用的能力版本。
-2. 接手工具按项目名称找到登记项，先读取进展，然后按需打开资料。
-3. 客户端检查所需技能和插件。可用时加载对应版本，缺失时给出目标工具支持的安装方式。
+1. Save confirmed decisions, open tasks, links to relevant materials, and the versions of any skills or plugins used.
+2. Open the project by name in the next tool. Read the latest update and open the materials needed for the current task.
+3. Check the tools and skills listed for the project. Load the required versions where supported and show the available installation steps for missing components.
 
-## 项目登记
+## Project directory
 
-为每个项目保留固定 ID、名称、别名、资料来源、记忆入口、关联能力及可见范围。同一个项目在不同设备上可以使用不同的本地路径。同名目录根据来源和内容确认归属。
+Each project has a stable ID, a name and aliases, links to source materials and project notes, and a list of required skills. Devices can map the same project to different local folders. When two folders have the same name, verify their source and contents before treating them as the same project.
 
-文件留在它们原先的管理系统中，项目登记记录可访问的位置。可选的私有容器保存项目索引、发布历史和用户选中共享的文件。已有手册发布流程可以通过项目登记关联。
+Project entries point to files in the systems that already manage them. An optional private container stores the project directory, published updates, and files explicitly shared across devices. Project entries can also link to existing documentation and publishing workflows.
 
-## 能力分发
+## Skills and plugins
 
-技能和自有插件可独立发布并由多个项目引用。清单固定版本、来源、所需授权和已验证的目标工具。适配器调用各工具的原生安装机制。用户在对应工具内完成登录。
+A reusable skill or custom plugin can be released independently and used by multiple projects. The project records the source, version, required permissions, and verified tools for each package. Adapters use supported installation methods. Users sign in through each tool.
 
-## 版本和恢复
+## Versions and recovery
 
-保存内容带基础版本和请求 ID。双方修改同一份资料时保留各自版本，展示差异后再合并。断网时保留本地待保存内容，恢复连接后可重试。恢复历史内容会生成一个新版本。
+Updates carry a base version and a request ID. When two people change the same file, keep both versions and show the differences before merging. Keep pending updates locally when offline and retry after reconnecting. Restoring an earlier version creates a new version in the history.
 
-## 首轮验收
+## First milestone
 
-- 在 AGY 保存一份带表格或文档链接的产品计划，让 Codex 找到决策、待办和原件。
-- 在两个干净的工具环境验证一个自有技能包，并报告目标工具实际支持的组件。
-- 在开发私有服务时验证并发保存、断网重试、项目访问范围和版本恢复。
+- Save a product plan with a spreadsheet or document link in Antigravity. Open it in Codex and verify that the decisions, open tasks, and original files are available.
+- Install one custom skill package in clean environments for both tools and record which components work.
+- For the private service, verify concurrent updates, offline retries, project access, and version recovery.

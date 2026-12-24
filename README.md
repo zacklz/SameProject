@@ -1,19 +1,23 @@
-# 续作 · Xuzuo
+# OnwardDesk
 
-让你换一套 AI 工具，也能接着做同一个项目。
+Pick up where you left off, in any supported AI tool.
 
-你在 AGY 里做完一轮活动策划，说「保存进展」。换到 Codex，说「打开这个项目」，就能看到上次定了什么、还有什么没做、资料在哪里，以及这次要用哪些技能或插件。
+Save your progress after planning a campaign in Antigravity. Open the same project in Codex and pick up the decisions, open tasks, source documents, and skills you need to continue.
 
-## 怎么用
+## What you can do
 
-- **打开项目**。加载最近进展、已定事项、待办和相关资料。
-- **保存进展**。把本次值得留存的内容写入该项目的记录。
-- **查看历史**。按版本回看进展与选定资料。
+- **Open a project.** Find the latest progress, decisions, open tasks, and related materials.
+- **Save progress.** Record what changed and link the materials needed for the next session.
+- **View history.** Review earlier updates and versions of shared files.
 
-同一台电脑可复用已有目录。跨设备时，由私有服务按需提供交接记录、选中的文件和可分发的技能包。飞书文档、设计稿和代码仓库都可以通过原件链接打开。
+Tools on the same computer can open your existing folders. Across devices, an optional private service would provide handoff notes, selected files, and reusable skill packages. Links to documents, designs, and code take you to the originals.
 
-## 当前状态
+## Project status
 
-项目处于设计阶段。首个试点是用两个 AI 工具完成一次产品工作的交接。
+OnwardDesk is in the design stage. The first milestone is handing off a product planning project between two AI tools.
 
-[设计与试点验收](docs/design.md)
+[Design and first milestone](docs/design.md)
+
+## 中文简介
+
+OnwardDesk 让你换一套 AI 工具也能继续同一个项目，接着看原资料、上次进展和待办，并加载所需的技能。
