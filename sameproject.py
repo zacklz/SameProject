@@ -5,6 +5,7 @@ import argparse
 from contextlib import nullcontext
 import json
 from pathlib import Path
+import sys
 
 import handoff
 import sync_transport
@@ -37,6 +38,11 @@ def open_handoff(args):
 
 def push(args):
     return sync_transport.push(args, args.version)
+
+
+def print_json(value):
+    # Preserve valid JSON when a Windows pipe uses a legacy code page.
+    print(json.dumps(value, ensure_ascii=sys.stdout.encoding != "utf-8", indent=2))
 
 
 def main():
@@ -77,11 +83,11 @@ def main():
     try:
         result = args.action(args)
     except MergeConflict as error:
-        print(json.dumps(error.report, ensure_ascii=False, indent=2))
+        print_json(error.report)
         parser.exit(3, f"{Path(parser.prog).stem}: Workspace merge has conflicts. See the report.\n")
     except (OSError, ValueError) as error:
         parser.exit(1, f"{Path(parser.prog).stem}: {error}\n")
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    print_json(result)
 
 
 if __name__ == "__main__":

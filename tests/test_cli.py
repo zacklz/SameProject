@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -58,6 +59,16 @@ class HandoffTest(unittest.TestCase):
         self.assertIn("evaluate", (target / first["note"]).read_text())
         latest = json.loads(self.invoke("open", "--into", str(self.root / "latest")).stdout)
         self.assertEqual(latest["version"], second["version"])
+
+    def test_piped_json_handles_unicode_paths_with_a_legacy_code_page(self):
+        result = subprocess.run(
+            [sys.executable, str(CLI), "save", "--project", "pilot", "--store", str(self.store),
+             "--workspace", str(self.source), "--note", "notes/handoff.md", "--file", "资料/brief.csv"],
+            capture_output=True, encoding="cp1252", timeout=8,
+            env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("资料/brief.csv", [file["path"] for file in json.loads(result.stdout)["files"]])
 
     def test_existing_workspace_is_preserved(self):
         self.save()
