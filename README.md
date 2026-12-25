@@ -4,7 +4,7 @@
 
 # SameProject
 
-**在多台设备与多个 AI 工具之间，持续同步同一个项目。**
+**在任意数量设备与多个 AI 工具之间，通过私有服务端实现三方及以上持续同步。**
 
 [![Docker Multi-Arch](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/zacklz/sameproject/pkgs/container/sameproject)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#3-分钟快速开始)
@@ -19,13 +19,14 @@
 
 > **为什么需要 SameProject？**
 >
-> 当你在 **Codex** 额度用完切到 **Claude Code / Antigravity / WorkBuddy / Cursor**，或者从公司 Windows 电脑回到家里 Mac 时，不用重新拷贝资料、不用再把前因后果讲一遍——打开同一个项目，最新文件、大体积素材、交接笔记和可移植技能已经在原地等你。
+> 当你在 **Codex** 额度用完切到 **Claude Code / Antigravity / WorkBuddy / Cursor**，或者在**公司电脑、家里 Mac、随身笔记本、Linux 开发机**等多台设备之间来回切换时，不用手动拷贝资料、也不用再把前因后果讲一遍——所有设备通过你的私有服务端实时星型同步，打开同一个项目即可原地接力。
 
 ## 核心能力
 
 | 能力 | 说明 |
 | --- | --- |
-| **一条命令打通全机所有 AI 工具** | 在任意一个工具内运行 `sameproject.py harness sync`，自动扫描本机已装的全部 Harness（Antigravity、Claude Code、Codex、Cursor、WorkBuddy、CodeBuddy、ZCode、OpenCode、Windsurf 等），同步技能与本机项目索引 `LOCAL_STATE.md`，不改写主规则文件。 |
+| **多端多方实时星型同步** | 原生支持 **两台及以上任意数量设备 + 私有服务端（三方及以上同步）**；每台设备独立令牌与本地路径映射，任意一台设备修改后自动经服务端分发到其余全部在线设备，离线编辑联网自动补传。 |
+| **一条命令打通单机所有 AI 工具** | 在任意一个工具内运行 `sameproject.py harness sync`，自动扫描本机已装的全部 Harness（Antigravity、Claude Code、Codex、Cursor、WorkBuddy、CodeBuddy、ZCode、OpenCode、Windsurf 等），同步技能与本机项目索引 `LOCAL_STATE.md`，不改写主规则文件。 |
 | **大文件全目录流式同步** | 支持整目录自动追踪（`--all` / `--dir` + `.sameprojectignore`）、内容块去重并行传输，全链路 1 MiB 流式分块 I/O，单文件最高 **1 GiB**、单项目最高 **20 GiB**。 |
 | **自带私有 Web 控制台** | 账密登录与密码修改、设备令牌签发/轮换/吊销、按大项目分组折叠、**项目概览页 + 默认折叠多级目录树**、Markdown 与 **H5 页面默认沙箱预览 / 原文一键切换**、Hash 子页面路由、历史快照回滚与全站同步日志。 |
 | **NAS 冷热分离 + 明文镜像** | 面向 NAS / 私有服务器设计：固态盘仅放轻量 SQLite 索引（`/data`），机械盘存放去重快照仓（`SAMEPROJECT_STORAGE`）并自动增量展开人类可读的明文目录（`SAMEPROJECT_MIRROR`），SMB / 文件管理器直接浏览。 |
@@ -36,22 +37,36 @@
 
 ```mermaid
 flowchart LR
-    subgraph PC["公司 Windows / 家里 macOS"]
-        H["多个 AI Harness<br/>Antigravity · Claude · Codex · Cursor · WorkBuddy"]
-        W["本地项目目录 + 静默守护进程<br/>(同一份工作区 · 零重复同步)"]
-        H <--> W
+    subgraph D1["设备 A · 公司 Windows"]
+        H1["WorkBuddy · Codex · Claude · Cursor"]
+        W1["本地工作区 + 静默守护"]
+        H1 <--> W1
     end
 
-    subgraph NAS["私有 Docker 服务 (NAS / Linux)"]
-        API["SameProject Server<br/>增量内容块 API + Web 控制台"]
+    subgraph D2["设备 B · 家里 macOS"]
+        H2["Antigravity · Claude · Codex · Cursor"]
+        W2["本地工作区 + 静默守护"]
+        H2 <--> W2
+    end
+
+    subgraph D3["设备 C · 笔记本 / Linux / 更多设备…"]
+        H3["任意 AI Harness"]
+        W3["本地工作区 + 静默守护"]
+        H3 <--> W3
+    end
+
+    subgraph NAS["私有 Docker 服务端 (NAS / 云服务器)"]
+        API["SameProject Server<br/>多端乐观锁 + 增量内容块 API + Web 控制台"]
         SSD["固态卷 /data<br/>轻量 SQLite 索引 & 日志"]
         HDD["机械卷 /projects<br/>.sameproject-store 去重仓<br/>+ 自动展开可读明文目录"]
         API --- SSD
         API --- HDD
     end
 
-    W <-->|"HTTPS · 1 MiB 流式增量同步"| API
-    Web["浏览器访问 Web 控制台<br/>文档/H5 预览 · 快照回滚 · 令牌管理"] <--> API
+    W1 <-->|"HTTPS · 增量同步"| API
+    W2 <-->|"HTTPS · 增量同步"| API
+    W3 <-->|"HTTPS · 增量同步"| API
+    Web["任意设备浏览器 (Web 控制台)<br/>文档/H5 预览 · 快照回滚 · 令牌管理"] <--> API
 ```
 
 ---
@@ -104,7 +119,7 @@ docker compose up -d --wait
 
 ---
 
-### 步骤 2：在任意一个 AI 工具中接入（全机所有 Harness 一次生效）
+### 步骤 2：在每台设备的任意一个 AI 工具中接入（支持 2 台及以上任意多设备）
 
 客户端为**纯 Python 3.9+ 标准库实现（零第三方依赖）**。
 
@@ -158,7 +173,7 @@ python3 ~/.local/share/sameproject/sameproject.py daemon status
 | 账密登录 / 登出 | `sameproject.py login --server <URL> --label "<设备名>"` / `logout` |
 | 查看远端 / 本地已绑项目 | `sameproject.py projects --server <URL>` / `sameproject.py list` |
 | 绑定本地项目（全目录 / 子目录） | `sameproject.py register --project <ID> --workspace <目录> --all --server <URL>` |
-| 另一台设备一键接入 | `sameproject.py join --project <ID> --workspace <目录> --server <URL>` |
+| 另一台 / 更多设备一键接入 | `sameproject.py join --project <ID> --workspace <目录> --server <URL>` |
 | 手动触发一次同步 / 查状态 | `sameproject.py sync --project <ID>` / `status --project <ID>` |
 | 查看历史快照 / 回滚版本 | `sameproject.py history --project <ID>` / `restore --project <ID> --version <VER>` |
 | 查看 30 天本地回收站 | `sameproject.py trash --project <ID>` |

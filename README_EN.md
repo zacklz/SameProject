@@ -4,7 +4,7 @@
 
 # SameProject
 
-**Keep the same project continuously synced across devices and AI coding harnesses.**
+**Continuously sync the same project across any number of devices, AI harnesses, and your private server.**
 
 [![Docker Multi-Arch](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/zacklz/sameproject/pkgs/container/sameproject)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#3-minute-quick-start)
@@ -19,12 +19,13 @@
 
 > **Why SameProject?**
 >
-> When you run out of credits in **Codex** and switch to **Claude Code, Antigravity, WorkBuddy, or Cursor** — or move from your office Windows PC back to your home Mac — you shouldn't have to re-explain the entire project or copy files around. Open the same workspace and pick up right where you left off with synced files, handoff notes, and portable skills.
+> When you run out of credits in **Codex** and switch to **Claude Code, Antigravity, WorkBuddy, or Cursor** — or move across your **office Windows PC, home Mac, laptop, and Linux servers** — every machine stays synced through your private server (3+ nodes in star topology). Open the same workspace anywhere and pick up right where you left off.
 
 ## Key Features
 
 | Feature | What It Does |
 | --- | --- |
+| **Multi-Device Star Sync (3+ Parties)** | Sync **2, 3, or any number of computers + your private server**. Each machine gets its own device token and local path mapping; edits on any device propagate to all others automatically with offline queue replay. |
 | **One-Command Multi-Harness Sync** | Run `sameproject.py harness sync` once in any AI tool to detect every installed harness on the machine (Antigravity, Claude Code, Codex, Cursor, WorkBuddy, CodeBuddy, ZCode, OpenCode, Windsurf, etc.) and sync the skill plus an auto-updated `LOCAL_STATE.md` project index — without touching `AGENTS.md` / `CLAUDE.md`. |
 | **Streaming Large-File Sync** | Full-directory tracking (`--all` / `--dir` + `.sameprojectignore`) with content-addressed deduplication and 1 MiB chunked streaming I/O, supporting up to **1 GiB per file** and **20 GiB per project**. |
 | **Built-In Private Web Console** | Username/password login & password management, per-device token issuance/rotation/revocation, grouped projects, **Project Overview + collapsible nested file tree**, **default sandboxed H5/HTML & Markdown preview with Preview/Source toggle**, hash subpage routing, immutable snapshot restore, and live sync logs. |
@@ -36,22 +37,36 @@
 
 ```mermaid
 flowchart LR
-    subgraph Device["macOS / Windows Workstation"]
-        H["All Local AI Harnesses<br/>Antigravity · Claude · Codex · Cursor · WorkBuddy"]
-        W["Shared Local Workspace + Silent Watcher<br/>(One binding · All tools stay in sync)"]
-        H <--> W
+    subgraph D1["Device A · Office Windows"]
+        H1["WorkBuddy · Codex · Claude · Cursor"]
+        W1["Local Workspace + Silent Watcher"]
+        H1 <--> W1
     end
 
-    subgraph Server["Self-Hosted Docker Server (NAS / Linux)"]
-        API["SameProject Server<br/>Content-Addressed Sync API + Web Console"]
+    subgraph D2["Device B · Home macOS"]
+        H2["Antigravity · Claude · Codex · Cursor"]
+        W2["Local Workspace + Silent Watcher"]
+        H2 <--> W2
+    end
+
+    subgraph D3["Device C · Laptop / Linux / More…"]
+        H3["Any AI Harness"]
+        W3["Local Workspace + Silent Watcher"]
+        H3 <--> W3
+    end
+
+    subgraph Server["Self-Hosted Docker Server (NAS / Cloud)"]
+        API["SameProject Server<br/>Optimistic Locking + Chunked Sync API + Web Console"]
         SSD["SSD Volume /data<br/>SQLite Index & Event Logs"]
         HDD["HDD Volume /projects<br/>.sameproject-store Blobs<br/>+ Readable Plain-File Mirror"]
         API --- SSD
         API --- HDD
     end
 
-    W <-->|"HTTPS · 1 MiB Streaming Incremental Sync"| API
-    Web["Browser Web Console<br/>Docs & H5 Preview · Snapshots · Tokens"] <--> API
+    W1 <-->|"HTTPS · Incremental Sync"| API
+    W2 <-->|"HTTPS · Incremental Sync"| API
+    W3 <-->|"HTTPS · Incremental Sync"| API
+    Web["Browser Web Console (Any Device)<br/>Docs & H5 Preview · Snapshots · Tokens"] <--> API
 ```
 
 ---
