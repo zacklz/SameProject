@@ -1,96 +1,203 @@
-# <img src="docs/assets/sameproject-icon.svg" width="32" height="32" align="absmiddle" alt="SameProject"> SameProject
+<div align="center">
 
-**简体中文** · [English](README_EN.md) · **[小白使用指南（推荐先看）](docs/guide.md)**
+<img src="docs/assets/sameproject-icon.svg" width="68" height="68" alt="SameProject">
 
-是否为 Codex 额度耗尽，转战 Antigravity 或 WorkBuddy 后，又得重新讲一遍前因后果、让新的 AI 再读一遍项目目录而苦恼？
+# SameProject
 
-SameProject 把你的项目资料、上次进展、待办和可移植技能在多台设备与多个 AI 工具之间持续同步，并自带**私有 Web 控制台**（按大项目分组、在线阅读编辑 Markdown/图片、历史快照一键回滚、同步日志与设备令牌管理）。
+**在多台设备与多个 AI 工具之间，持续同步同一个项目。**
 
-## 核心功能
+[![Docker Multi-Arch](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/zacklz/sameproject/pkgs/container/sameproject)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#3-分钟快速开始)
+[![Zero Client Deps](https://img.shields.io/badge/Client-Zero%20Dependencies-10B981?style=flat-square)](#3-分钟快速开始)
+[![Self-Hosted](https://img.shields.io/badge/Self--Hosted-NAS%20%2F%20Docker-6366F1?style=flat-square)](#步骤-1部署私有同步服务docker)
 
-- **持续同步与零弹窗守护**：支持整目录追踪（`--all` / `--dir` + `.sameprojectignore`）、内容去重并行传输，以及单进程多项目静默守护（`daemon install`，macOS `LaunchAgent` / Windows `pythonw.exe` 零黑框）。
-- **OneDrive 伴生模式（`--companion`）**：针对已由 OneDrive / iCloud 同步的大目录，绝不重复同步大文件也不向原目录写文件，仅在独立伴生工作区同步交接笔记（`HANDOFF.md`）与自动只读扫描的目录索引（`WORKSPACE_INDEX.md`）。
-- **自带私有 Web 控制台**：账密登录 + 修改密码、浅色/深色/跟随系统主题、按大项目分组折叠并标注中文名与项目 ID、在线阅读/编辑/上传/重命名/安全删除、不可变历史快照回滚、设备令牌签发/轮换/吊销、小白一键复制给 AI 的提示词卡片。
-- **30 天回收站与三方合并防误删**：远端删除或覆盖本地旧文件时自动移入 30 天本地回收站；并发编辑不同段落自动三方合并，冲突不覆盖任何一方。
+[核心能力](#核心能力) · [架构一览](#架构一览) · [3 分钟快速开始](#3-分钟快速开始) · [命令速查](#常用命令速查) · [文档导航](#文档导航) · [English](README_EN.md)
 
-已验证从 Antigravity（AGY）保存，到 Codex 在另一工作目录恢复并使用项目资料、记忆和 Markdown 技能。
+</div>
 
-## Docker Compose 示例
+---
 
-镜像发布到 GitHub Container Registry，支持 AMD64 和 ARM64。
+> **为什么需要 SameProject？**
+>
+> 当你在 **Codex** 额度用完切到 **Claude Code / Antigravity / WorkBuddy / Cursor**，或者从公司 Windows 电脑回到家里 Mac 时，不用重新拷贝资料、不用再把前因后果讲一遍——打开同一个项目，最新文件、大体积素材、交接笔记和可移植技能已经在原地等你。
 
-~~~sh
+## 核心能力
+
+| 能力 | 说明 |
+| --- | --- |
+| **一条命令打通全机所有 AI 工具** | 在任意一个工具内运行 `sameproject.py harness sync`，自动扫描本机已装的全部 Harness（Antigravity、Claude Code、Codex、Cursor、WorkBuddy、CodeBuddy、ZCode、OpenCode、Windsurf 等），同步技能与本机项目索引 `LOCAL_STATE.md`，不改写主规则文件。 |
+| **大文件全目录流式同步** | 支持整目录自动追踪（`--all` / `--dir` + `.sameprojectignore`）、内容块去重并行传输，全链路 1 MiB 流式分块 I/O，单文件最高 **1 GiB**、单项目最高 **20 GiB**。 |
+| **自带私有 Web 控制台** | 账密登录与密码修改、设备令牌签发/轮换/吊销、按大项目分组折叠、**项目概览页 + 默认折叠多级目录树**、Markdown 与 **H5 页面默认沙箱预览 / 原文一键切换**、Hash 子页面路由、历史快照回滚与全站同步日志。 |
+| **NAS 冷热分离 + 明文镜像** | 面向 NAS / 私有服务器设计：固态盘仅放轻量 SQLite 索引（`/data`），机械盘存放去重快照仓（`SAMEPROJECT_STORAGE`）并自动增量展开人类可读的明文目录（`SAMEPROJECT_MIRROR`），SMB / 文件管理器直接浏览。 |
+| **零弹窗后台静默守护** | 单进程同时守护本机全部已绑定项目。Windows 支持 `daemon start` **零注册表写入**（不弹窗、不触发杀软拦截），macOS 支持原生 `LaunchAgent` / `.app` 权限授权。 |
+| **防误删与三方合并** | 远端删除或覆盖本地旧文件时自动移入 **30 天本地回收站**；并发修改不同段落自动三方合并，发生冲突时保留双方副本与冲突报告，绝不静默丢稿。 |
+
+## 架构一览
+
+```mermaid
+flowchart LR
+    subgraph PC["公司 Windows / 家里 macOS"]
+        H["多个 AI Harness<br/>Antigravity · Claude · Codex · Cursor · WorkBuddy"]
+        W["本地项目目录 + 静默守护进程<br/>(同一份工作区 · 零重复同步)"]
+        H <--> W
+    end
+
+    subgraph NAS["私有 Docker 服务 (NAS / Linux)"]
+        API["SameProject Server<br/>增量内容块 API + Web 控制台"]
+        SSD["固态卷 /data<br/>轻量 SQLite 索引 & 日志"]
+        HDD["机械卷 /projects<br/>.sameproject-store 去重仓<br/>+ 自动展开可读明文目录"]
+        API --- SSD
+        API --- HDD
+    end
+
+    W <-->|"HTTPS · 1 MiB 流式增量同步"| API
+    Web["浏览器访问 Web 控制台<br/>文档/H5 预览 · 快照回滚 · 令牌管理"] <--> API
+```
+
+---
+
+## 3 分钟快速开始
+
+### 步骤 1：部署私有同步服务（Docker）
+
+镜像已发布至 GitHub Container Registry，原生支持 `linux/amd64` 与 `linux/arm64`（无需手动编译）。
+
+```bash
 docker pull ghcr.io/zacklz/sameproject:latest
-~~~
+```
 
-下载 [compose.example.yaml](compose.example.yaml)，或把下方配置保存为同名文件。Compose 会自动拉取适合当前服务器架构的镜像。
+将以下配置保存为 `docker-compose.yaml`（完整示例见 [compose.example.yaml](compose.example.yaml)）：
 
-~~~yaml
+```yaml
 services:
   sameproject:
     image: ghcr.io/zacklz/sameproject:latest
+    container_name: SameProject
     restart: unless-stopped
     environment:
-      SAMEPROJECT_TOKEN: "${SAMEPROJECT_TOKEN:?Set SAMEPROJECT_TOKEN to a secure random token}"
+      # 必选：设备同步主令牌（客户端也可以直接用下方 Web 账密登录自动签发独立设备令牌）
+      SAMEPROJECT_TOKEN: "${SAMEPROJECT_TOKEN:?Set SAMEPROJECT_TOKEN}"
+      # 推荐：开启 Web 控制台账密登录
+      SAMEPROJECT_WEB_USER: "${SAMEPROJECT_WEB_USER:-admin}"
+      SAMEPROJECT_WEB_PASSWORD: "${SAMEPROJECT_WEB_PASSWORD:?Set Web password}"
+      # 可选（NAS 推荐）：冷热分离 —— 固态盘放索引，机械盘放去重仓与明文可读镜像
+      # SAMEPROJECT_STORAGE: "/projects/.sameproject-store"
+      # SAMEPROJECT_MIRROR: "/projects"
     ports:
       - "127.0.0.1:8741:8741"
     volumes:
-      - sameproject-data:/data
+      - ./data:/data
+      # - /volume1/backup/ai-projects:/projects
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
-
-volumes:
-  sameproject-data:
-~~~
-
-在配置文件所在目录设置令牌并启动。
-
-~~~sh
-export SAMEPROJECT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-docker compose -f compose.example.yaml up -d --wait
-~~~
-
-默认监听服务器本机的 `127.0.0.1:8741`。跨设备访问和从源码构建的步骤见 [Docker 使用说明](docs/docker.md)。
-
-## 快速上手
-
-安装到 Codex、Antigravity 或 WorkBuddy 并连接同步服务，见[技能安装与使用](docs/agent-setup.md)。
-
-需要 Python 3.9 或更新版本。在仓库目录中运行。示例假设 `~/my-project` 内已有 `notes/progress.md`、`materials/notes.md` 和 `.agents/skills/project-review/SKILL.md`，请按实际路径替换。
-
-~~~sh
-python3 sameproject.py save --store ~/sameproject-store --project my-project \
-  --workspace ~/my-project --note notes/progress.md \
-  --file materials/notes.md --skill .agents/skills/project-review
-python3 sameproject.py open --store ~/sameproject-store --project my-project \
-  --into ~/project-resumed
-~~~
-
-在新目录 `~/project-resumed` 启动接手的 AI 工具，让它读取 `notes/progress.md` 并加载项目技能。需要打开旧版本时，为 `open` 加上 `--version 版本号`。
-
-### 持续同步
-
-用相同项目 ID 将两台设备各自的项目目录绑定到服务，挑选需要同步的文件。运行 `sync` 立即交接，或运行 `watch` 自动保存、拉取和重试。项目笔记继续保存在原目录。[安装、绑定和使用](docs/sync.md)
-
-### 接回已有项目目录
-
-```bash
-python3 sameproject.py open --store ~/sameproject-store --project my-project \
-  --into ~/existing-project --merge --dry-run
 ```
 
-确认预览后去掉 `--dry-run`。有冲突时退出码为 `3`，并在项目目录旁保存双方文件与冲突报告。命令中断时，用同一项目重跑即可继续未完成的合并。[合并规则与恢复方式](docs/storage.md#恢复到现有目录)
+启动服务：
 
+```bash
+docker compose up -d --wait
+```
 
-## 同机与跨设备
+> 默认绑定在 `127.0.0.1:8741`。跨设备公网访问建议通过 Caddy / Nginx / Lucky 配置 HTTPS 反向代理，详见 [Docker 部署指南](docs/docker.md)。
 
-- **同机交接（已实现）**。用本地目录保存交接，按需恢复到新工作区。
-- **跨设备同步**。在 NAS 或服务器上运行 Docker 服务。客户端上传和取回交接，容器使用持久卷保存项目版本。查看 [Docker 使用说明](docs/docker.md)和[同步目录](docs/storage.md)。
+---
 
-当前支持 `SKILL.md` 和 `references/` 中的 Markdown。原生插件、脚本、hooks 和账户授权由接手工具配置。
+### 步骤 2：在任意一个 AI 工具中接入（全机所有 Harness 一次生效）
 
-[工作流技能](.agents/skills/sameproject/SKILL.md) · [设计说明（English）](docs/design.md)
+客户端为**纯 Python 3.9+ 标准库实现（零第三方依赖）**。
 
-运行本地测试：`python3 -m unittest discover -s tests -v`。
+#### 方式 A：小白一键话术（直接复制发给你的 AI 工具）
+
+登录 Web 控制台 → 点击顶栏 **「设备与令牌」** → 直接复制内置的 **「小白一键接入」** 提示词，发给任意一个正在使用的 AI 工具（WorkBuddy / Codex / Antigravity / Claude Code / Cursor），AI 会自动完成下载、全机 Harness 同步、项目绑定和静默守护配置。
+
+#### 方式 B：命令行直接执行
+
+```bash
+# 1. 下载客户端到固定目录
+git clone https://github.com/zacklz/sameproject.git ~/.local/share/sameproject
+
+# 2. 一条命令将技能与本机项目索引同步到本机全部已装 AI 工具
+python3 ~/.local/share/sameproject/sameproject.py harness sync
+
+# 3. 账密登录（自动签发并保存本机设备令牌，无需配置环境变量）
+python3 ~/.local/share/sameproject/sameproject.py login --server https://your-domain --label "MacMini"
+
+# 4. 绑定并全目录同步项目（已有远端项目用 join，新建项目用 register --all）
+python3 ~/.local/share/sameproject/sameproject.py join \
+  --project my-project \
+  --workspace ~/Projects/my-project \
+  --server https://your-domain
+```
+
+---
+
+### 步骤 3：开启零弹窗静默后台守护
+
+一个守护进程自动监控本机**所有已绑定项目**，新增项目自动热发现：
+
+```bash
+# Windows 推荐（零注册表写入、不弹窗、不触发电脑管家/杀软开机拦截）
+python ~/.local/share/sameproject/sameproject.py daemon start
+
+# macOS / 需要开机自启时
+python3 ~/.local/share/sameproject/sameproject.py daemon install
+
+# 查看守护进程与最近同步日志
+python3 ~/.local/share/sameproject/sameproject.py daemon status
+```
+
+---
+
+## 常用命令速查
+
+| 场景 | 命令 |
+| --- | --- |
+| 同步技能到本机全部已装 AI 工具 | `sameproject.py harness sync`（检查覆盖：`harness status`） |
+| 账密登录 / 登出 | `sameproject.py login --server <URL> --label "<设备名>"` / `logout` |
+| 查看远端 / 本地已绑项目 | `sameproject.py projects --server <URL>` / `sameproject.py list` |
+| 绑定本地项目（全目录 / 子目录） | `sameproject.py register --project <ID> --workspace <目录> --all --server <URL>` |
+| 另一台设备一键接入 | `sameproject.py join --project <ID> --workspace <目录> --server <URL>` |
+| 手动触发一次同步 / 查状态 | `sameproject.py sync --project <ID>` / `status --project <ID>` |
+| 查看历史快照 / 回滚版本 | `sameproject.py history --project <ID>` / `restore --project <ID> --version <VER>` |
+| 查看 30 天本地回收站 | `sameproject.py trash --project <ID>` |
+| 启停后台静默同步 | `sameproject.py daemon start` / `stop` / `install` / `restart` / `status` |
+
+<details>
+<summary><strong>高级功能：离线本地打包交接 & OneDrive 轻量伴生模式</strong></summary>
+
+#### 1. 无服务端离线打包交接（同机 / U 盘目录）
+```bash
+python3 sameproject.py save --store ~/sameproject-store --project my-project \
+  --workspace ~/my-project --note HANDOFF.md --file docs/spec.md --skill .agents/skills/my-skill
+
+python3 sameproject.py open --store ~/sameproject-store --project my-project \
+  --into ~/project-resumed
+```
+合并进已有目录时，先加 `--merge --dry-run` 预览，确认后去掉 `--dry-run`（遇冲突返回退出码 `3` 并保留双方文件）。
+
+#### 2. OneDrive / 网盘轻量伴生模式（`--companion`）
+如果某个网盘目录只希望同步交接笔记和文件索引而不上传大文件，注册或接入时加上 `--companion`：SameProject 对原目录保持严格只读，仅在独立伴生工作区同步 `HANDOFF.md` 与自动维护的 `WORKSPACE_INDEX.md`。
+
+</details>
+
+---
+
+## 文档导航
+
+- 📘 **[小白使用指南（推荐先看）](docs/guide.md)** — 从零部署、跨设备接力与日常避坑全流程
+- 🐳 **[Docker 与反向代理部署](docs/docker.md)** — NAS 挂载、HTTPS 反代、冷热分离与源码构建
+- 🔄 **[持续同步与冲突合并机制](docs/sync.md)** — 三方合并规则、增量块传输与回收站策略
+- 🤖 **[AI 工具技能接入说明](docs/agent-setup.md)** · **[便携工作流技能](.agents/skills/sameproject/SKILL.md)**
+- 🧱 **[存储结构说明](docs/storage.md)** · **[架构设计文档（English）](docs/design.md)**
+
+---
+
+## 开发与测试
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+CI 会在每次推送时自动在 **Linux amd64 / Linux arm64 / Windows** 三平台执行完整单元测试与容器重启恢复验证。

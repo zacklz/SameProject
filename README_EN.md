@@ -1,64 +1,157 @@
+<div align="center">
+
+<img src="docs/assets/sameproject-icon.svg" width="68" height="68" alt="SameProject">
+
 # SameProject
 
-[简体中文](README.md) · **English**
+**Keep the same project continuously synced across devices and AI coding harnesses.**
 
-Ever run out of Codex credits, switch to Antigravity or WorkBuddy, and have to explain the whole project again while your new assistant goes through the same files?
+[![Docker Multi-Arch](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/zacklz/sameproject/pkgs/container/sameproject)
+[![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#3-minute-quick-start)
+[![Zero Client Deps](https://img.shields.io/badge/Client-Zero%20Dependencies-10B981?style=flat-square)](#3-minute-quick-start)
+[![Self-Hosted](https://img.shields.io/badge/Self--Hosted-NAS%20%2F%20Docker-6366F1?style=flat-square)](#step-1-deploy-the-private-sync-server-docker)
 
-SameProject carries the files you select, your latest progress, open tasks, and portable skills into the next workspace. Open the project and pick up where you left off.
+[Features](#key-features) · [Architecture](#architecture) · [Quick Start](#3-minute-quick-start) · [CLI Reference](#cli-quick-reference) · [简体中文](README.md)
 
-## Key features
+</div>
 
-- **Save progress.** Capture a handoff note, selected project materials, and Markdown skills in a version you can reopen.
-- **Open a project.** Verify the files and restore them in a new workspace. The receiving tool can discover the restored skills under `.agents/skills/`.
-- **Reopen an earlier version.** Use the version ID to recover the files and decisions from that handoff.
+---
 
-A local pilot verified that Antigravity (AGY) could save a handoff and Codex could restore and use the project files, notes, and Markdown skill in a separate workspace.
+> **Why SameProject?**
+>
+> When you run out of credits in **Codex** and switch to **Claude Code, Antigravity, WorkBuddy, or Cursor** — or move from your office Windows PC back to your home Mac — you shouldn't have to re-explain the entire project or copy files around. Open the same workspace and pick up right where you left off with synced files, handoff notes, and portable skills.
 
-## Docker Compose example
+## Key Features
 
-The image is available from GitHub Container Registry for AMD64 and ARM64.
+| Feature | What It Does |
+| --- | --- |
+| **One-Command Multi-Harness Sync** | Run `sameproject.py harness sync` once in any AI tool to detect every installed harness on the machine (Antigravity, Claude Code, Codex, Cursor, WorkBuddy, CodeBuddy, ZCode, OpenCode, Windsurf, etc.) and sync the skill plus an auto-updated `LOCAL_STATE.md` project index — without touching `AGENTS.md` / `CLAUDE.md`. |
+| **Streaming Large-File Sync** | Full-directory tracking (`--all` / `--dir` + `.sameprojectignore`) with content-addressed deduplication and 1 MiB chunked streaming I/O, supporting up to **1 GiB per file** and **20 GiB per project**. |
+| **Built-In Private Web Console** | Username/password login & password management, per-device token issuance/rotation/revocation, grouped projects, **Project Overview + collapsible nested file tree**, **default sandboxed H5/HTML & Markdown preview with Preview/Source toggle**, hash subpage routing, immutable snapshot restore, and live sync logs. |
+| **NAS Hot/Cold Split + Readable Mirror** | Keep lightweight SQLite metadata on SSD (`/data`) while storing deduplicated blobs (`SAMEPROJECT_STORAGE`) and an automatically materialized human-readable plain-file mirror (`SAMEPROJECT_MIRROR`) on HDD for direct SMB / file-manager browsing. |
+| **Silent Zero-Popup Background Daemon** | One background watcher serves all bound projects on the machine. Windows supports registry-free `daemon start` (no console window, no AV startup alerts); macOS supports native `LaunchAgent` / `.app` TCC permissions. |
+| **30-Day Trash & Three-Way Merge** | Overwritten or remotely deleted files are moved into a **30-day local trash**; disjoint concurrent edits auto-merge cleanly, and conflicts preserve both sides plus a structured report. |
 
-~~~sh
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Device["macOS / Windows Workstation"]
+        H["All Local AI Harnesses<br/>Antigravity · Claude · Codex · Cursor · WorkBuddy"]
+        W["Shared Local Workspace + Silent Watcher<br/>(One binding · All tools stay in sync)"]
+        H <--> W
+    end
+
+    subgraph Server["Self-Hosted Docker Server (NAS / Linux)"]
+        API["SameProject Server<br/>Content-Addressed Sync API + Web Console"]
+        SSD["SSD Volume /data<br/>SQLite Index & Event Logs"]
+        HDD["HDD Volume /projects<br/>.sameproject-store Blobs<br/>+ Readable Plain-File Mirror"]
+        API --- SSD
+        API --- HDD
+    end
+
+    W <-->|"HTTPS · 1 MiB Streaming Incremental Sync"| API
+    Web["Browser Web Console<br/>Docs & H5 Preview · Snapshots · Tokens"] <--> API
+```
+
+---
+
+## 3-Minute Quick Start
+
+### Step 1: Deploy the Private Sync Server (Docker)
+
+Multi-arch images (`linux/amd64`, `linux/arm64`) are published on GitHub Container Registry:
+
+```bash
 docker pull ghcr.io/zacklz/sameproject:latest
-~~~
+```
 
-Save [compose.example.yaml](compose.example.yaml) and run the following commands from the same directory. Compose pulls the image for your server's architecture.
+Save as `docker-compose.yaml` (see [compose.example.yaml](compose.example.yaml)):
 
-~~~sh
-export SAMEPROJECT_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-docker compose -f compose.example.yaml up -d --wait
-~~~
+```yaml
+services:
+  sameproject:
+    image: ghcr.io/zacklz/sameproject:latest
+    container_name: SameProject
+    restart: unless-stopped
+    environment:
+      SAMEPROJECT_TOKEN: "${SAMEPROJECT_TOKEN:?Set SAMEPROJECT_TOKEN}"
+      SAMEPROJECT_WEB_USER: "${SAMEPROJECT_WEB_USER:-admin}"
+      SAMEPROJECT_WEB_PASSWORD: "${SAMEPROJECT_WEB_PASSWORD:?Set Web password}"
+      # Optional (NAS hot/cold split):
+      # SAMEPROJECT_STORAGE: "/projects/.sameproject-store"
+      # SAMEPROJECT_MIRROR: "/projects"
+    ports:
+      - "127.0.0.1:8741:8741"
+    volumes:
+      - ./data:/data
+      # - /volume1/backup/ai-projects:/projects
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+```
 
-The default bind address is `127.0.0.1:8741`. See the [Docker guide](docs/docker.md) for remote access and building from source.
+```bash
+docker compose up -d --wait
+```
 
-## Quick start
+### Step 2: Sync All Installed Harnesses & Bind a Project
 
-See [Agent setup](docs/agent-setup.md) (Chinese) for skill installation and connecting to a sync server.
+The client requires only **Python 3.9+** with zero external dependencies.
 
-You'll need Python 3.9 or later. Run these commands from the SameProject checkout. The example assumes `~/my-project` contains `notes/progress.md`, `materials/notes.md`, and `.agents/skills/project-review/SKILL.md`. Adjust the paths to match your project.
+```bash
+# 1. Clone client
+git clone https://github.com/zacklz/sameproject.git ~/.local/share/sameproject
 
-~~~sh
-python3 sameproject.py save --store ~/sameproject-store --project my-project \
-  --workspace ~/my-project --note notes/progress.md \
-  --file materials/notes.md --skill .agents/skills/project-review
-python3 sameproject.py open --store ~/sameproject-store --project my-project \
-  --into ~/project-resumed
-~~~
+# 2. Sync skill & local project index across every installed AI harness on this machine
+python3 ~/.local/share/sameproject/sameproject.py harness sync
 
-Start the receiving AI tool in `~/project-resumed`. Ask it to read `notes/progress.md` and load the project skill. Pass `--version VERSION` to `open` to restore an earlier handoff.
+# 3. Sign in once (issues and stores a per-device token locally)
+python3 ~/.local/share/sameproject/sameproject.py login --server https://your-domain --label "MacMini"
 
-To resume in an existing workspace, use `open --merge --dry-run` to preview, then remove `--dry-run` to apply the changes. Matching files are skipped. Conflicts return exit code `3` and keep both copies with a report beside the workspace. Rerun the same project after an interruption to resume the pending merge.
+# 4. Join an existing remote project (or use `register --all` for a new one)
+python3 ~/.local/share/sameproject/sameproject.py join \
+  --project my-project \
+  --workspace ~/Projects/my-project \
+  --server https://your-domain
+```
 
+### Step 3: Start the Silent Background Daemon
 
-For continuous sync, register the same project ID on both devices with their own workspace paths and explicit file lists. Run `sync` for an immediate handoff or `watch` for automatic uploads, pulls and offline retry. See the [continuous sync guide](docs/sync.md) (Chinese).
+```bash
+# Windows (registry-free, zero popup)
+python ~/.local/share/sameproject/sameproject.py daemon start
 
-## Local and cross-device use
+# macOS / boot autostart
+python3 ~/.local/share/sameproject/sameproject.py daemon install
 
-- **Local handoffs (available).** Save to a local directory and restore into a new workspace.
-- **Cross-device sync.** Run the Docker service on a NAS or server with a persistent volume. Use `save --server` to upload a local handoff and `open --server` to restore it. See the [Docker guide](docs/docker.md) and [storage layout](docs/storage.md) (Chinese).
+# Check status & recent sync logs
+python3 ~/.local/share/sameproject/sameproject.py daemon status
+```
 
-Portable skills include a `SKILL.md` and optional Markdown under `references/`. Configure native plugins, scripts, hooks, and account connections in the receiving tool.
+---
 
-[Workflow skill](.agents/skills/sameproject/SKILL.md) · [Design](docs/design.md)
+## CLI Quick Reference
 
-Run the local tests with `python3 -m unittest discover -s tests -v`.
+| Task | Command |
+| --- | --- |
+| Sync skill to all local AI harnesses | `sameproject.py harness sync` / `harness status` |
+| Sign in / out | `sameproject.py login --server <URL> --label "<Name>"` / `logout` |
+| List remote / local projects | `sameproject.py projects --server <URL>` / `list` |
+| Register / join a workspace | `register --project <ID> --workspace <DIR> --all --server <URL>` / `join` |
+| Sync now / inspect status | `sameproject.py sync --project <ID>` / `status --project <ID>` |
+| Snapshots & restore | `sameproject.py history --project <ID>` / `restore --project <ID> --version <VER>` |
+| Inspect 30-day local trash | `sameproject.py trash --project <ID>` |
+| Background watcher | `sameproject.py daemon start \| stop \| install \| restart \| status` |
+
+---
+
+## Documentation & Tests
+
+- [Architecture & Design](docs/design.md) · [Portable Workflow Skill](.agents/skills/sameproject/SKILL.md)
+- Chinese Guides: [Beginner Guide](docs/guide.md) · [Docker](docs/docker.md) · [Continuous Sync](docs/sync.md) · [Agent Setup](docs/agent-setup.md) · [Storage](docs/storage.md)
+
+```bash
+python3 -m unittest discover -s tests -v
+```
