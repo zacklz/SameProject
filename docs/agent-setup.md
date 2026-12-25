@@ -4,7 +4,7 @@
 
 ## 对你的 AI 工具说
 
-> 请从 https://github.com/zacklz/sameproject 安装 SameProject。把整个公开仓库克隆到 `~/.local/share/sameproject`，将其中的 `.agents/skills/sameproject` 安装为当前工具支持的个人技能。若已经装过，先检查现有路径。运行 `python3 ~/.local/share/sameproject/sameproject.py --help` 检查客户端，并告诉我本工具能否加载这个技能。服务令牌由我配置到执行环境。
+> 请从 https://github.com/zacklz/SameProject 安装 SameProject。把整个公开仓库克隆到 `~/.local/share/sameproject`，将其中的 `.agents/skills/sameproject` 安装为当前工具支持的个人技能。若已经装过，先检查现有路径。运行 `python3 ~/.local/share/sameproject/sameproject.py --help` 检查客户端，并告诉我本工具能否加载这个技能。服务令牌由我配置到执行环境。
 
 Codex 和 Antigravity 可以使用共用的个人技能目录 `~/.agents/skills/sameproject/`。项目级安装可用当前工作区的 `.agents/skills/sameproject/`。WorkBuddy 可以从「技能 → 添加技能 → 上传技能」导入本地技能包；同时让执行命令的工具能访问上面的客户端目录。新开会话或刷新技能列表后，检查是否识别到 `sameproject`。[Codex 技能文档](https://developers.openai.com/codex/skills) · [Antigravity 技能文档](https://antigravity.google/docs/skills/) · [WorkBuddy 技能文档](https://wb.tencentbuddy.com/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Skills-Market)
 

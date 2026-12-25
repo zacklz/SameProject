@@ -40,4 +40,4 @@ For an existing workspace, preview with `open --merge --dry-run` before applying
 
 Keep credentials, live session state, and unrelated materials out of handoffs. Portable skills can carry Markdown references. Enable host-specific plugins and hooks through their supported setup.
 
-[Setup guide](https://github.com/zacklz/sameproject/blob/main/docs/agent-setup.md)
+[Setup guide](https://github.com/zacklz/SameProject/blob/main/docs/agent-setup.md)

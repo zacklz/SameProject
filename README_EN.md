@@ -6,7 +6,7 @@
 
 **Continuously sync the same project across any number of devices, AI harnesses, and your private server.**
 
-[![Docker Multi-Arch](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/zacklz/sameproject/pkgs/container/sameproject)
+[![Docker Multi-Arch](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/zacklz/SameProject/pkgs/container/sameproject)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#3-minute-quick-start)
 [![Zero Client Deps](https://img.shields.io/badge/Client-Zero%20Dependencies-10B981?style=flat-square)](#3-minute-quick-start)
 [![Self-Hosted](https://img.shields.io/badge/Self--Hosted-NAS%20%2F%20Docker-6366F1?style=flat-square)](#step-1-deploy-the-private-sync-server-docker)
@@ -137,7 +137,7 @@ The client requires only **Python 3.9+** with zero external dependencies.
 
 ```bash
 # 1. Clone client
-git clone https://github.com/zacklz/sameproject.git ~/.local/share/sameproject
+git clone https://github.com/zacklz/SameProject.git ~/.local/share/sameproject
 
 # 2. Sync skill & local project index across every installed AI harness on this machine
 python3 ~/.local/share/sameproject/sameproject.py harness sync

@@ -6,7 +6,7 @@
 
 **在任意数量设备与多个 AI 工具之间，通过私有服务端实现三方及以上持续同步。**
 
-[![Docker Multi-Arch](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/zacklz/sameproject/pkgs/container/sameproject)
+[![Docker Multi-Arch](https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/zacklz/SameProject/pkgs/container/sameproject)
 [![Python 3.9+](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=flat-square&logo=python&logoColor=white)](#3-分钟快速开始)
 [![Zero Client Deps](https://img.shields.io/badge/Client-Zero%20Dependencies-10B981?style=flat-square)](#3-分钟快速开始)
 [![Self-Hosted](https://img.shields.io/badge/Self--Hosted-NAS%20%2F%20Docker-6366F1?style=flat-square)](#步骤-1部署私有同步服务docker)
@@ -163,7 +163,7 @@ services:
 
 ```bash
 # 1. 下载客户端到固定目录
-git clone https://github.com/zacklz/sameproject.git ~/.local/share/sameproject
+git clone https://github.com/zacklz/SameProject.git ~/.local/share/sameproject
 
 # 2. 一条命令将技能与本机项目索引同步到本机全部已装 AI 工具
 python3 ~/.local/share/sameproject/sameproject.py harness sync

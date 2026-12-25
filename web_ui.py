@@ -1064,7 +1064,7 @@ async function init() {
   $('app-view').classList.remove('hidden');
   $('prompt-setup').textContent =
 `请帮我在这台电脑上配置 SameProject 跨工具同步：
-1. 如果本机还没有客户端，请从 https://github.com/zacklz/sameproject 下载到 ~/.local/share/sameproject，并运行 sameproject.py harness sync，一键把 SameProject 技能与本机项目索引同步到本机已安装的全部 AI 工具（如 Codex / WorkBuddy / Antigravity / Claude Code / Cursor 等，只需装一次，无需逐个工具重复配置）。
+1. 如果本机还没有客户端，请从 https://github.com/zacklz/SameProject 下载到 ~/.local/share/sameproject，并运行 sameproject.py harness sync，一键把 SameProject 技能与本机项目索引同步到本机已安装的全部 AI 工具（如 Codex / WorkBuddy / Antigravity / Claude Code / Cursor 等，只需装一次，无需逐个工具重复配置）。
 2. 连接到我的私有同步服务：${location.origin}（我会通过账密登录或在控制台签发的设备令牌授权，不要让我在聊天里发密码）。
 3. 装好后帮我查看服务端已有哪些项目，并问我要同步到本机哪个文件夹；顺便帮我开启后台静默同步（不要弹窗，Windows 用 daemon start 避免触发开机自启拦截）。`;
   $('prompt-resume').textContent =

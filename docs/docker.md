@@ -2,7 +2,7 @@
 
 ## 使用已构建镜像
 
-[GitHub Container Registry 镜像](https://github.com/zacklz/sameproject/pkgs/container/sameproject)支持 AMD64 和 ARM64，同一个地址可用于两种架构。
+[GitHub Container Registry 镜像](https://github.com/zacklz/SameProject/pkgs/container/sameproject)支持 AMD64 和 ARM64，同一个地址可用于两种架构。
 
 ~~~sh
 docker pull ghcr.io/zacklz/sameproject:latest
