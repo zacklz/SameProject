@@ -419,6 +419,23 @@ class Phase2IntegrationTest(unittest.TestCase):
         # Hidden blob warehouse untouched
         self.assertTrue((hdd_store / "blobs").is_dir())
 
+    def test_web_ui_includes_overview_tree_and_h5_preview_toggle(self):
+        tc = self.app.test_client()
+        resp = tc.get("/")
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        for marker in (
+            "renderProjectOverview",
+            "toggle-tree-dirs-btn",
+            "view-mode-toggle",
+            "mode-preview-btn",
+            "mode-source-btn",
+            "h5-preview-frame",
+            "WEB_HTML_MAX",
+            'sandbox="allow-scripts allow-forms allow-popups"',
+        ):
+            self.assertIn(marker, html)
+
 
 if __name__ == "__main__":
     unittest.main()

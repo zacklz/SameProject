@@ -367,6 +367,15 @@ WEB_HTML = r"""<!DOCTYPE html>
     word-break: break-all; display: flex; align-items: center; gap: 6px;
   }
   .actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .seg-toggle {
+    display: inline-flex; background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 7px; padding: 2px; gap: 2px;
+  }
+  .seg-toggle button {
+    border: none; background: transparent; padding: 3px 9px; font-size: 12px; border-radius: 5px; color: var(--muted);
+  }
+  .seg-toggle button.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: var(--shadow-sm); }
+  .h5-frame { width: 100%; height: calc(100vh - 200px); min-height: 540px; border: none; display: block; background: #ffffff; }
   .viewer { flex: 1; overflow-y: auto; padding: 24px 28px 44px; }
   .card {
     background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
@@ -561,6 +570,10 @@ WEB_HTML = r"""<!DOCTYPE html>
       <div class="toolbar">
         <div class="filepath" id="cur-filepath">请选择左侧项目与文件</div>
         <div class="actions">
+          <div id="view-mode-toggle" class="seg-toggle hidden">
+            <button type="button" id="mode-preview-btn" class="active">预览</button>
+            <button type="button" id="mode-source-btn">原文</button>
+          </div>
           <button class="sm hidden" id="back-overview-btn">项目概览</button>
           <button class="sm" id="new-file-btn">+ 新建文档</button>
           <button class="sm" id="upload-btn">上传文件</button>
@@ -754,7 +767,9 @@ const state = {
   headVersion: null,
   files: [],
   file: null,
+  loadedFile: null,
   editing: false,
+  viewMode: 'preview',
   rawText: '',
   tab: 'files',
 };
@@ -944,6 +959,7 @@ function showLogin() {
 }
 
 const WEB_TEXT_MAX = 2 * 1024 * 1024;
+const WEB_HTML_MAX = 10 * 1024 * 1024;
 const WEB_IMG_MAX = 15 * 1024 * 1024;
 const WEB_PDF_MAX = 25 * 1024 * 1024;
 const TAB_ROUTE_ALIASES = {files: 'files', history: 'history', logs: 'logs', tokens: 'tokens', devices: 'tokens'};
@@ -1542,6 +1558,12 @@ $('toggle-tree-dirs-btn').addEventListener('click', () => {
 });
 $('back-overview-btn').addEventListener('click', () => renderProjectOverview());
 
+function isHtmlFile(path) {
+  return /\.(html|htm)$/i.test(path);
+}
+function isMarkdownFile(path) {
+  return /\.(md|markdown)$/i.test(path);
+}
 function isTextFile(path) {
   return /\.(md|markdown|txt|json|yaml|yml|toml|py|js|ts|tsx|jsx|html|htm|css|scss|sh|ps1|csv|xml|svg|ini|conf|log)$/i.test(path);
 }
@@ -1554,7 +1576,12 @@ function updateToolbar() {
   const info = hasFile ? state.files.find(f => f.path === state.file) : null;
   const size = info && typeof info.size === 'number' ? info.size : 0;
   const inSnap = Boolean(state.version);
+  const maxText = hasFile && isHtmlFile(state.file) ? WEB_HTML_MAX : WEB_TEXT_MAX;
+  const supportsToggle = hasFile && !state.editing && (isHtmlFile(state.file) || isMarkdownFile(state.file)) && size <= maxText;
   const editable = hasFile && !inSnap && isTextFile(state.file) && size <= WEB_TEXT_MAX;
+  $('view-mode-toggle').classList.toggle('hidden', !supportsToggle);
+  $('mode-preview-btn').classList.toggle('active', state.viewMode === 'preview');
+  $('mode-source-btn').classList.toggle('active', state.viewMode === 'source');
   $('back-overview-btn').classList.toggle('hidden', !hasFile || state.editing);
   $('new-file-btn').classList.toggle('hidden', !state.project || inSnap || state.editing);
   $('upload-btn').classList.toggle('hidden', !state.project || inSnap || state.editing);
@@ -1566,6 +1593,35 @@ function updateToolbar() {
   $('dl-btn').classList.toggle('hidden', !hasFile || state.editing);
   $('restore-file-btn').classList.toggle('hidden', !hasFile || !inSnap);
 }
+
+function renderLoadedTextContent() {
+  const path = state.file;
+  const viewer = $('viewer');
+  const text = state.rawText;
+  if (isHtmlFile(path) && state.viewMode === 'preview') {
+    viewer.innerHTML = `<div class="card" style="padding:0;overflow:hidden;max-width:1280px"><iframe id="h5-preview-frame" class="h5-frame" sandbox="allow-scripts allow-forms allow-popups"></iframe></div>`;
+    $('h5-preview-frame').srcdoc = text;
+    return;
+  }
+  if (isMarkdownFile(path) && state.viewMode === 'preview') {
+    viewer.innerHTML = `<div class="card md">${renderMarkdown(text, path)}</div>`;
+    return;
+  }
+  viewer.innerHTML = `<div class="card" style="padding:18px"><pre class="code-view" style="margin:0">${esc(text)}</pre></div>`;
+}
+
+$('mode-preview-btn').addEventListener('click', () => {
+  if (state.viewMode === 'preview') return;
+  state.viewMode = 'preview';
+  updateToolbar();
+  if (state.loadedFile === state.file) renderLoadedTextContent();
+});
+$('mode-source-btn').addEventListener('click', () => {
+  if (state.viewMode === 'source') return;
+  state.viewMode = 'source';
+  updateToolbar();
+  if (state.loadedFile === state.file) renderLoadedTextContent();
+});
 
 function renderLocalBrowseCard(path, info, reasonText, dlUrl) {
   const sizeStr = fmtSize(info && info.size);
@@ -1586,7 +1642,10 @@ function renderLocalBrowseCard(path, info, reasonText, dlUrl) {
 
 async function openFile(path, {updateHash = true} = {}) {
   state.file = path;
+  state.loadedFile = null;
+  state.rawText = '';
   state.editing = false;
+  state.viewMode = 'preview';
   renderTree();
   $('cur-filepath').innerHTML = `${fileIcon(path)} <span>${esc(path)}</span>`;
   updateToolbar();
@@ -1641,23 +1700,23 @@ async function openFile(path, {updateHash = true} = {}) {
     wireCopyBtn();
     return;
   }
-  if (size > WEB_TEXT_MAX) {
+  const textLimit = isHtmlFile(path) ? WEB_HTML_MAX : WEB_TEXT_MAX;
+  if (size > textLimit) {
     viewer.innerHTML = renderLocalBrowseCard(
       path, info,
-      `该文本/数据文件较大（${fmtSize(size)}，超过网页在线阅读上限 ${fmtSize(WEB_TEXT_MAX)}），为保持浏览器流畅，网页端不加载全文。文件已正常同步至两端设备，请直接在本机同步目录中浏览，或点击下方下载。`,
+      `该文件较大（${fmtSize(size)}，超过网页在线预览上限 ${fmtSize(textLimit)}），为保持浏览器流畅，网页端不加载全文。文件已正常同步至两端设备，请直接在本机同步目录中浏览，或点击下方下载。`,
       dlUrl,
     );
     wireCopyBtn();
     return;
   }
+  viewer.innerHTML = `<div class="card" style="padding:28px;text-align:center;color:var(--muted)">正在加载 ${esc(path)} ...</div>`;
   const resp = await fetch(rawUrl, {credentials: 'same-origin'});
   const text = await resp.text();
+  if (state.file !== path) return;
   state.rawText = text;
-  if (/\.(md|markdown)$/i.test(path)) {
-    viewer.innerHTML = `<div class="card md">${renderMarkdown(text, path)}</div>`;
-  } else {
-    viewer.innerHTML = `<div class="card" style="padding:18px"><pre class="code-view" style="margin:0">${esc(text)}</pre></div>`;
-  }
+  state.loadedFile = path;
+  renderLoadedTextContent();
 }
 
 $('edit-btn').addEventListener('click', () => {
