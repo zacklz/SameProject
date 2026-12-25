@@ -157,6 +157,30 @@ class ContinuousSyncV21Test(unittest.TestCase):
         self.assertEqual(len(downloaded), 1)
         self.assertEqual((ws_b / "doc.md").read_text(encoding="utf-8"), "Line A\nLine B\nLine C\n")
 
+        # Verify stat_cache + hash-first sync avoids reading unchanged PNG files on a subsequent incremental pull!
+        old_time = os.path.getmtime(ws_b / "img_00.png") - 10
+        for idx in range(10):
+            os.utime(ws_b / f"img_{idx:02d}.png", (old_time, old_time))
+        client_b.sync()  # Warm stat_cache with settled mtimes
+
+        (ws_a / "doc.md").write_text("Line A\nLine B\nLine C\nLine D\n", encoding="utf-8")
+        client_a.sync()
+
+        import sync_client as sc_mod
+        read_paths = []
+        orig_read = sc_mod.read_file
+
+        def track_read(path, limit=sc_mod.MAX_BYTES):
+            read_paths.append(Path(path).name)
+            return orig_read(path, limit)
+
+        with patch.object(sc_mod, "read_file", side_effect=track_read):
+            client_b.sync()
+        self.assertEqual((ws_b / "doc.md").read_text(encoding="utf-8"), "Line A\nLine B\nLine C\nLine D\n")
+        # None of the 10 unchanged PNG files should have been read from workspace!
+        for idx in range(10):
+            self.assertNotIn(f"img_{idx:02d}.png", read_paths)
+
     def test_backward_compat_between_legacy_zip_and_v21_blobs(self):
         # 1. Upload an initial commit using the legacy v2.0 /updates/<req> ZIP endpoint directly.
         src = self.root / "legacy.md"

@@ -1,11 +1,13 @@
 """Device bindings, durable outbox and continuous-sync cycles."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from fnmatch import fnmatch
 import json
 import os
 from pathlib import Path
 import stat
+import sys
 from tempfile import TemporaryDirectory
 import time
 from uuid import uuid4
@@ -422,17 +424,61 @@ class SyncClient:
             result[relative] = data
         return result
 
+    def workspace_hashes(self, paths):
+        cache = self.state.setdefault("stat_cache", {})
+        now_ns = time.time_ns()
+        hashes = {}
+        loaded = {}
+        for relative in sorted(paths):
+            target, info = destination_entry(self.workspace, relative)
+            if info is None:
+                continue
+            if target != self.workspace / relative or not stat.S_ISREG(info.st_mode):
+                raise ValueError(f"Workspace path is not a regular file: {relative}")
+            key = relative.as_posix()
+            sig = [info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
+            cached = cache.get(key)
+            if (
+                isinstance(cached, list) and len(cached) == 5 and cached[:4] == sig
+                and abs(now_ns - info.st_mtime_ns) >= 50_000_000
+                and isinstance(cached[4], str) and len(cached[4]) == 64
+                and entry_stat(self.blob(cached[4])) is not None
+            ):
+                hashes[key] = cached[4]
+                continue
+            data = read_file(target, MAX_BYTES)
+            digest = checksum(data)
+            hashes[key] = digest
+            loaded[relative] = data
+            cache[key] = [*sig, digest]
+        for stale in list(cache):
+            if stale not in hashes:
+                cache.pop(stale, None)
+        return hashes, loaded
+
+    def ensure_local_blobs(self, hashes, loaded):
+        for key, digest in hashes.items():
+            target = self.blob(digest)
+            if entry_stat(target) is not None:
+                continue
+            relative = relative_path(key, portable=True)
+            data = loaded.get(relative)
+            if data is None:
+                data = read_file(self.workspace / relative, MAX_BYTES)
+                if checksum(data) != digest:
+                    raise ValueError(f"File changed while storing blob: {relative}")
+            self.remember({relative: data})
+
     def capture(self):
         paths = self.tracked_paths()
-        workspace = read_workspace(self.workspace, paths)
+        after, loaded = self.workspace_hashes(paths)
         before = self.state["observed"]
-        after = {relative.as_posix(): checksum(data) for relative, data in workspace.items()}
         if before != after:
-            self.remember(workspace)
+            self.ensure_local_blobs(after, loaded)
             self.state["queue"].append({"before": before, "after": after, "attempt": None})
             self.state["observed"] = after
             self.save_state()
-        return workspace
+        return after, loaded
 
     def _remote_tree_zip(self, head):
         with self.remote.snapshot(head) as files:
@@ -444,33 +490,75 @@ class SyncClient:
                 result[relative] = data
             return result
 
+    def ensure_remote_blobs(self, digests, head):
+        missing = sorted({digest for digest in digests if entry_stat(self.blob(digest)) is None})
+        if not missing:
+            return True
+        total = len(missing)
+        show_progress = total >= 5
+
+        def fetch_one(digest):
+            target = self.blob(digest)
+            if entry_stat(target) is not None:
+                return True
+            with TemporaryDirectory(prefix=".dl-", dir=self.content) as temporary:
+                staged = Path(temporary) / "blob"
+                if not self.remote.download_blob(digest, staged):
+                    return False
+                try:
+                    os.link(staged, target)
+                except FileExistsError:
+                    pass
+            return True
+
+        if total == 1:
+            ok = fetch_one(missing[0])
+            if not ok:
+                return False
+            sync_directory(self.content)
+            return True
+
+        workers = min(4, total)
+        completed = 0
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for ok in pool.map(fetch_one, missing):
+                if not ok:
+                    return False
+                completed += 1
+                if show_progress and (completed == total or completed % 8 == 0):
+                    print(f"[sameproject] downloading {completed}/{total} files...", file=sys.stderr, flush=True)
+        sync_directory(self.content)
+        return True
+
+    def remote_snapshot(self, head):
+        """Return ({posix_path: sha256}, used_manifest) without reading unchanged blobs."""
+        if head is None:
+            return {}, True
+        fetched = self.remote.manifest(head)
+        if fetched is None:
+            tree = self._remote_tree_zip(head)
+            return self.remember(tree), False
+        _, files = fetched
+        return {relative.as_posix(): digest for relative, digest in files}, True
+
     def remote_tree(self, head):
         if head is None:
             return {}
-        fetched = self.remote.manifest(head)
-        if fetched is None:
+        snapshot, used_manifest = self.remote_snapshot(head)
+        if used_manifest and not self.ensure_remote_blobs(snapshot.values(), head):
             return self._remote_tree_zip(head)
-        _, files = fetched
-        remaining = MAX_WORKSPACE_BYTES
-        result = {}
-        for relative, digest in files:
-            target = self.blob(digest)
-            if entry_stat(target) is None:
-                with TemporaryDirectory(prefix=".dl-", dir=self.content) as temporary:
-                    staged = Path(temporary) / "blob"
-                    if not self.remote.download_blob(digest, staged):
-                        return self._remote_tree_zip(head)
-                    try:
-                        os.link(staged, target)
-                        sync_directory(self.content)
-                    except FileExistsError:
-                        pass
-            data = read_file(target, min(MAX_BYTES, remaining))
-            remaining -= len(data)
-            if checksum(data) != digest:
-                raise ValueError(f"Stored blob failed SHA-256 verification: {relative}")
-            result[relative] = data
-        return result
+        return self.tree(snapshot)
+
+    def project_snapshot(self, snapshot):
+        if self.mode != "dirs":
+            allowed = {path.as_posix() for path in self.static_paths}
+            return {name: digest for name, digest in snapshot.items() if name in allowed}
+        patterns = self.ignore_patterns()
+        observed = set(self.state.get("observed", {}))
+        return {
+            name: digest for name, digest in snapshot.items()
+            if name in observed or self.path_in_scope(relative_path(name, portable=True), patterns)
+        }
 
     def project_files(self, tree):
         if self.mode != "dirs":
@@ -482,18 +570,75 @@ class SyncClient:
             if path in observed or self.path_in_scope(path, patterns)
         }
 
+    def merge_snapshots(self, base_map, local_map, remote_map, head, *, local_loaded=None, read_local_disk=False):
+        """Compare by SHA-256 first; only fetch/read bytes for files that actually differ."""
+        merged = {}
+        need_merge = []
+        for name in sorted(base_map.keys() | local_map.keys() | remote_map.keys()):
+            b, l, r = base_map.get(name), local_map.get(name), remote_map.get(name)
+            if b is not None and (l is None or r is None):
+                need_merge.append(name)
+            elif l == r or b == r:
+                if l is not None:
+                    merged[name] = l
+            elif b == l:
+                if r is not None:
+                    merged[name] = r
+            else:
+                need_merge.append(name)
+        if not need_merge:
+            return merged, {}, {}, {}, {}
+
+        # Ensure only the remote blobs needed for three-way merge/conflict are local.
+        remote_needed = [remote_map[name] for name in need_merge if name in remote_map]
+        if remote_needed and not self.ensure_remote_blobs(remote_needed, head):
+            self.remember(self._remote_tree_zip(head))
+
+        base_bytes, local_bytes, remote_bytes = {}, {}, {}
+        local_loaded = local_loaded or {}
+        for name in need_merge:
+            rel = relative_path(name, portable=True)
+            if name in base_map:
+                base_bytes[rel] = read_file(self.blob(base_map[name]), MAX_BYTES)
+            if name in local_map:
+                if rel in local_loaded:
+                    local_bytes[rel] = local_loaded[rel]
+                elif read_local_disk:
+                    local_bytes[rel] = read_file(self.workspace / rel, MAX_BYTES)
+                else:
+                    local_bytes[rel] = read_file(self.blob(local_map[name]), MAX_BYTES)
+            if name in remote_map:
+                remote_bytes[rel] = read_file(self.blob(remote_map[name]), MAX_BYTES)
+
+        resolved, conflicts = merge_trees(base_bytes, local_bytes, remote_bytes)
+        if conflicts:
+            return None, conflicts, base_bytes, local_bytes, remote_bytes
+        if resolved:
+            merged.update(self.remember(resolved))
+        return merged, {}, base_bytes, local_bytes, remote_bytes
+
     def upload_missing_blobs(self, digests):
         missing = self.remote.missing_blobs(digests)
         if missing is None:
             return False
-        for digest in missing:
-            self.remote.upload_blob(digest, self.blob(digest))
+        total = len(missing)
+        if total == 0:
+            return True
+        if total == 1:
+            self.remote.upload_blob(missing[0], self.blob(missing[0]))
+            return True
+        show_progress = total >= 5
+        completed = 0
+        with ThreadPoolExecutor(max_workers=min(4, total)) as pool:
+            for _ in pool.map(lambda digest: self.remote.upload_blob(digest, self.blob(digest)), missing):
+                completed += 1
+                if show_progress and (completed == total or completed % 8 == 0):
+                    print(f"[sameproject] uploading {completed}/{total} files...", file=sys.stderr, flush=True)
         return True
 
-    def prepare_attempt(self, item, manifest, tree):
+    def prepare_attempt(self, item, manifest, snapshot):
         identity = manifest["request_id"]
         directory = self.outbox / identity
-        snapshot = self.remember(tree)
         use_blobs = self.upload_missing_blobs(snapshot.values())
         with TemporaryDirectory(prefix=".pack-", dir=self.outbox) as temporary:
             stage = Path(temporary)
@@ -551,22 +696,26 @@ class SyncClient:
             for _ in range(5):
                 if item["attempt"] is None:
                     head = self.remote.head()
-                    remote = self.remote_tree(head)
-                    base, changed = self.tree(item["before"]), self.tree(item["after"])
-                    remote_selection = self.project_files(remote)
-                    merged, conflicts = merge_trees(base, changed, remote_selection)
+                    remote_all, used_manifest = self.remote_snapshot(head)
+                    remote_selection = self.project_snapshot(remote_all)
+                    merged, conflicts, base_b, local_b, remote_b = self.merge_snapshots(
+                        item["before"], item["after"], remote_selection, head
+                    )
                     if conflicts:
                         record_sync_conflicts(
-                            self.workspace, self.project, conflicts, base, changed, remote_selection,
+                            self.workspace, self.project, conflicts, base_b, local_b, remote_b,
                             head=head["version"] if head else None, conflict_root=self.conflicts,
                         )
-                    desired = {**remote, **merged}
-                    if desired == remote:
+                    desired = {**remote_all, **merged}
+                    if desired == remote_all:
                         break
-                    entries = [(path, None, checksum(data)) for path, data in desired.items()]
+                    # Only download untouched remote blobs if we will have to fall back to a legacy ZIP.
+                    entries = [(relative_path(name, portable=True), None, digest) for name, digest in desired.items()]
                     manifest = update_manifest(self.project, self.device, head["version"] if head else None,
                                                uuid4().hex, entries)
                     validate_manifest(manifest, self.project, manifest["version"], format=2)
+                    if not used_manifest:
+                        self.ensure_remote_blobs(desired.values(), head)
                     self.prepare_attempt(item, manifest, desired)
                 try:
                     self.send_attempt(item)
@@ -630,31 +779,55 @@ class SyncClient:
             self.state = read_json(self.directory / "state.json")
             try:
                 recovered = recover(self.workspace, self.binding, self.project, self.apply)
-                self.capture()
+                local_hashes, local_loaded = self.capture()
                 self.drain()
                 head = self.remote.head()
                 version = head["version"] if head else None
-                remote = self.project_files(self.remote_tree(head))
-                base = self.tree(self.state["observed"])
-                active = self.tracked_paths(extra_remote=remote)
-                local = read_workspace(self.workspace, active)
-                desired, conflicts = merge_trees(base, local, remote)
-                if conflicts:
-                    if local != base:
-                        after = self.remember(local)
-                        self.state["queue"].append({"before": self.state["observed"], "after": after, "attempt": None})
-                        self.state["observed"] = after
-                        self.save_state()
-                    record_sync_conflicts(
-                        self.workspace, self.project, conflicts, base, local, remote,
-                        head=version, conflict_root=self.conflicts,
-                    )
-                baseline = self.remember(remote)
-                if desired != local:
-                    prepare(self.workspace, self.binding, self.project, local, desired, baseline, version)
-                    recover(self.workspace, self.binding, self.project, self.apply)
+                if version == self.state.get("head") and local_hashes == self.state["observed"]:
+                    self.apply(self.state["observed"], version)
                 else:
-                    self.apply(baseline, version)
+                    remote_all, used_manifest = self.remote_snapshot(head)
+                    remote = self.project_snapshot(remote_all)
+                    remote_paths = [relative_path(name, portable=True) for name in remote]
+                    active = self.tracked_paths(extra_remote=remote_paths)
+                    local_hashes, local_loaded = self.workspace_hashes(active)
+                    desired, conflicts, base_b, local_b, remote_b = self.merge_snapshots(
+                        self.state["observed"], local_hashes, remote, head,
+                        local_loaded=local_loaded, read_local_disk=True,
+                    )
+                    if conflicts:
+                        if local_hashes != self.state["observed"]:
+                            self.ensure_local_blobs(local_hashes, local_loaded)
+                            self.state["queue"].append({
+                                "before": self.state["observed"], "after": local_hashes, "attempt": None,
+                            })
+                            self.state["observed"] = local_hashes
+                            self.save_state()
+                        record_sync_conflicts(
+                            self.workspace, self.project, conflicts, base_b, local_b, remote_b,
+                            head=version, conflict_root=self.conflicts,
+                        )
+                    changed_names = [name for name, digest in desired.items() if local_hashes.get(name) != digest]
+                    if changed_names:
+                        needed_digests = [desired[name] for name in changed_names]
+                        if used_manifest and not self.ensure_remote_blobs(needed_digests, head):
+                            self.remember(self._remote_tree_zip(head))
+                        previous_subset = {}
+                        desired_subset = {}
+                        for name in changed_names:
+                            rel = relative_path(name, portable=True)
+                            if name in local_hashes:
+                                previous_subset[rel] = local_loaded.get(rel) or read_file(self.workspace / rel, MAX_BYTES)
+                            desired_subset[rel] = read_file(self.blob(desired[name]), MAX_BYTES)
+                        prepare(self.workspace, self.binding, self.project,
+                                previous_subset, desired_subset, remote, version)
+                        recover(self.workspace, self.binding, self.project, self.apply)
+                        # Invalidate stat cache for files updated in place so next scan captures fresh mtimes.
+                        cache = self.state.get("stat_cache", {})
+                        for name in changed_names:
+                            cache.pop(name, None)
+                    else:
+                        self.apply(remote, version)
                 self.capture()
                 if self.state["queue"]:
                     raise RemoteUnavailable("New local edits were saved while syncing. Another pass is pending.")

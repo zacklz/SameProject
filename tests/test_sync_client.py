@@ -266,14 +266,14 @@ class ClientSyncTest(unittest.TestCase):
         self.right.sync()
         self.put(self.right, b"Remote line\n")
         head = self.right.sync()["head"]
-        original_remote_tree = self.left.remote_tree
+        original_remote_snapshot = self.left.remote_snapshot
 
         def edit_during_pull(target_head):
-            data = original_remote_tree(target_head)
+            data = original_remote_snapshot(target_head)
             self.put(self.left, b"Concurrent local line\n")
             return data
 
-        with patch.object(self.left, "remote_tree", side_effect=edit_during_pull):
+        with patch.object(self.left, "remote_snapshot", side_effect=edit_during_pull):
             with self.assertRaises(MergeConflict) as blocked:
                 self.left.sync()
         self.assertEqual(blocked.exception.report["remote_head"], head)
