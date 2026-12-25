@@ -75,13 +75,11 @@ flowchart LR
 
 ### Step 1: Deploy the Private Sync Server (Docker)
 
-Multi-arch images (`linux/amd64`, `linux/arm64`) are published on GitHub Container Registry:
+Multi-arch images (`linux/amd64`, `linux/arm64`) are published on GitHub Container Registry.
 
-```bash
-docker pull ghcr.io/zacklz/sameproject:latest
-```
+#### Minimal Setup (Copy, set two passwords, and run)
 
-Save as `docker-compose.yaml` (see [compose.example.yaml](compose.example.yaml)):
+Save as `docker-compose.yaml`:
 
 ```yaml
 services:
@@ -89,27 +87,49 @@ services:
     image: ghcr.io/zacklz/sameproject:latest
     container_name: SameProject
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:8741:8741"   # Localhost-only (best behind HTTPS reverse proxy); use "8741:8741" for LAN
     environment:
-      SAMEPROJECT_TOKEN: "${SAMEPROJECT_TOKEN:?Set SAMEPROJECT_TOKEN}"
-      SAMEPROJECT_WEB_USER: "${SAMEPROJECT_WEB_USER:-admin}"
-      SAMEPROJECT_WEB_PASSWORD: "${SAMEPROJECT_WEB_PASSWORD:?Set Web password}"
-      # Optional (NAS hot/cold split):
-      # SAMEPROJECT_STORAGE: "/projects/.sameproject-store"
-      # SAMEPROJECT_MIRROR: "/projects"
+      SAMEPROJECT_TOKEN: "replace-with-a-random-secret"     # Required: master sync secret (32+ random chars)
+      SAMEPROJECT_WEB_USER: "admin"                         # Web console username
+      SAMEPROJECT_WEB_PASSWORD: "replace-with-a-password"   # Web console password (changeable in UI)
+    volumes:
+      - ./data:/data            # Persistent storage for database, snapshots, and config
+```
+
+```bash
+docker compose up -d
+```
+
+<details>
+<summary><strong>Advanced: NAS Hot/Cold Split (SSD Index + HDD Readable Mirror) & Config Reference</strong></summary>
+
+```yaml
+services:
+  sameproject:
+    image: ghcr.io/zacklz/sameproject:latest
+    container_name: SameProject
+    restart: unless-stopped
     ports:
       - "127.0.0.1:8741:8741"
+    environment:
+      SAMEPROJECT_TOKEN: "replace-with-a-random-secret"
+      SAMEPROJECT_WEB_USER: "admin"
+      SAMEPROJECT_WEB_PASSWORD: "replace-with-a-password"
+      SAMEPROJECT_STORAGE: "/projects/.sameproject-store"   # Deduplicated blob warehouse on HDD
+      SAMEPROJECT_MIRROR: "/projects"                       # Auto-materialized readable plain-file mirror
     volumes:
-      - ./data:/data
-      # - /volume1/backup/ai-projects:/projects
+      - ./data:/data                        # SSD: lightweight SQLite metadata & logs only
+      - /volume1/your-hdd-projects:/projects # HDD: project files & snapshots
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
 ```
 
-```bash
-docker compose up -d --wait
-```
+See [compose.example.yaml](compose.example.yaml) for a fully commented template.
+
+</details>
 
 ### Step 2: Sync All Installed Harnesses & Bind a Project
 

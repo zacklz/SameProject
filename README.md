@@ -77,11 +77,9 @@ flowchart LR
 
 镜像已发布至 GitHub Container Registry，原生支持 `linux/amd64` 与 `linux/arm64`（无需手动编译）。
 
-```bash
-docker pull ghcr.io/zacklz/sameproject:latest
-```
+#### 极简启动（复制改两行密码即可运行）
 
-将以下配置保存为 `docker-compose.yaml`（完整示例见 [compose.example.yaml](compose.example.yaml)）：
+新建一个 `docker-compose.yaml` 文件：
 
 ```yaml
 services:
@@ -89,33 +87,67 @@ services:
     image: ghcr.io/zacklz/sameproject:latest
     container_name: SameProject
     restart: unless-stopped
+    ports:
+      - "127.0.0.1:8741:8741"   # 默认仅本机访问（配反代更安全）；局域网直连可改成 "8741:8741"
     environment:
-      # 必选：设备同步主令牌（客户端也可以直接用下方 Web 账密登录自动签发独立设备令牌）
-      SAMEPROJECT_TOKEN: "${SAMEPROJECT_TOKEN:?Set SAMEPROJECT_TOKEN}"
-      # 推荐：开启 Web 控制台账密登录
-      SAMEPROJECT_WEB_USER: "${SAMEPROJECT_WEB_USER:-admin}"
-      SAMEPROJECT_WEB_PASSWORD: "${SAMEPROJECT_WEB_PASSWORD:?Set Web password}"
-      # 可选（NAS 推荐）：冷热分离 —— 固态盘放索引，机械盘放去重仓与明文可读镜像
-      # SAMEPROJECT_STORAGE: "/projects/.sameproject-store"
-      # SAMEPROJECT_MIRROR: "/projects"
+      SAMEPROJECT_TOKEN: "改成一串随机密钥"      # 必选：设备同步主密钥（建议 32 位以上随机字符）
+      SAMEPROJECT_WEB_USER: "admin"              # Web 控制台用户名（支持中文）
+      SAMEPROJECT_WEB_PASSWORD: "改成你的密码"   # Web 控制台密码（登录后可在网页里随时修改）
+    volumes:
+      - ./data:/data            # 数据目录：保存项目文件、历史快照与配置
+```
+
+在同目录执行启动：
+
+```bash
+docker compose up -d
+```
+
+启动后访问 `http://127.0.0.1:8741` 即可打开 Web 控制台。跨设备外网同步只需在 NAS / 服务器的 Lucky、Nginx 或 Caddy 里反代到 `127.0.0.1:8741`（详见 [Docker 部署指南](docs/docker.md)）。
+
+<details>
+<summary><strong>进阶配置：NAS 冷热分离（固态放索引 + 机械盘放可读明文项目）与配置项详解</strong></summary>
+
+如果你的 NAS 同时有**固态盘（跑容器）**和**机械盘（存重要资料）**，强烈建议开启冷热分离——固态盘只留几百 KB 的轻量索引，所有项目文件和去重快照都落在机械盘，且自动展开成人类可读的明文文件夹（绿联/群晖文件管理器或 SMB 直接可看）：
+
+```yaml
+services:
+  sameproject:
+    image: ghcr.io/zacklz/sameproject:latest
+    container_name: SameProject
+    restart: unless-stopped
     ports:
       - "127.0.0.1:8741:8741"
+    environment:
+      SAMEPROJECT_TOKEN: "改成一串随机密钥"
+      SAMEPROJECT_WEB_USER: "admin"
+      SAMEPROJECT_WEB_PASSWORD: "改成你的密码"
+      # 下面两行开启「冷热分离 + 明文可读镜像」
+      SAMEPROJECT_STORAGE: "/projects/.sameproject-store"   # 去重历史快照仓（机械盘隐藏目录）
+      SAMEPROJECT_MIRROR: "/projects"                       # 自动展开最新明文目录（文件管理器直接可见）
     volumes:
-      - ./data:/data
-      # - /volume1/backup/ai-projects:/projects
+      - ./data:/data                            # 固态盘：仅存放轻量 SQLite 索引与日志
+      - /volume1/备份中心/AI项目同步:/projects   # 机械盘：改为你 NAS 上的实际存储路径
+    # 可选安全加固：剥离多余 Linux 权限（不影响任何功能）
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
 ```
 
-启动服务：
+#### 配置项白话说明
 
-```bash
-docker compose up -d --wait
-```
+| 配置项 | 是否必填 | 作用说明 |
+| --- | --- | --- |
+| `SAMEPROJECT_TOKEN` | 必填 | 服务端主同步密钥；平时客户端可以直接用 Web 账密 `login` 自动签发独立设备令牌，无需每台电脑手动抄主密钥。 |
+| `SAMEPROJECT_WEB_USER` / `PASSWORD` | 推荐 | 开启 Web 控制台账密登录（支持中文用户名）；首次启动生效，之后在网页里修改密码会持久化到数据库。不填则退回单 Token 登录。 |
+| `SAMEPROJECT_STORAGE` | 可选 | 指定去重文件块和快照的存放路径；不填默认和索引一起放在 `/data` 下。 |
+| `SAMEPROJECT_MIRROR` | 可选 | 指定明文镜像根目录；每次同步自动在 `<目录>/<项目ID>/` 增量展开最新可读文件（不占额外空间时自动用 CoW 硬/重链）。 |
+| `./data:/data` | 必填 | 持久化目录，存放 SQLite 数据库、设备令牌、操作日志和（未分卷时的）项目数据。 |
 
-> 默认绑定在 `127.0.0.1:8741`。跨设备公网访问建议通过 Caddy / Nginx / Lucky 配置 HTTPS 反向代理，详见 [Docker 部署指南](docs/docker.md)。
+完整注释模板见 [compose.example.yaml](compose.example.yaml)。
+
+</details>
 
 ---
 

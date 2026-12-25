@@ -1,21 +1,37 @@
+# SameProject Docker Compose 配置示例
+#
+# 使用方式：
+#   1. 把下面 SAMEPROJECT_TOKEN 和 SAMEPROJECT_WEB_PASSWORD 改成你自己的密码/密钥
+#   2. 执行：docker compose -f compose.example.yaml up -d
+#   3. 浏览器打开 http://127.0.0.1:8741 登录 Web 控制台（公网建议套一层 HTTPS 反代）
+
 services:
   sameproject:
     image: ghcr.io/zacklz/sameproject:latest
+    container_name: SameProject
     restart: unless-stopped
-    environment:
-      SAMEPROJECT_TOKEN: "${SAMEPROJECT_TOKEN:?Set SAMEPROJECT_TOKEN to a secure random token}"
-      # Optional: split SSD index (/data) from HDD project storage & human-readable mirror
-      # SAMEPROJECT_STORAGE: "/projects/.sameproject-store"
-      # SAMEPROJECT_MIRROR: "/projects"
+
+    # 端口映射：默认仅本机 8741 端口可访问（配合反代最安全）
+    # 如果只想在局域网直连，可改成 "8741:8741"
     ports:
       - "127.0.0.1:8741:8741"
-    volumes:
-      - sameproject-data:/data
-      # - /volume1/your-hdd-projects:/projects
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
 
-volumes:
-  sameproject-data:
+    environment:
+      # 【必选】同步主密钥（随便写一串 32 位以上随机字符即可）
+      SAMEPROJECT_TOKEN: "请替换为随机密钥_建议32位以上"
+
+      # 【推荐】Web 控制台登录账号和密码（客户端也可直接用这组账密登录）
+      SAMEPROJECT_WEB_USER: "admin"
+      SAMEPROJECT_WEB_PASSWORD: "请替换为你的登录密码"
+
+      # 【可选 · NAS 推荐】冷热分离 + 明文可读镜像
+      # 如果你希望把重要项目文件存到机械硬盘，同时能在 NAS 文件管理器里直接看到明文目录：
+      # 取消下方两行注释，并在下面的 volumes 里挂载机械盘目录到 /projects
+      # SAMEPROJECT_STORAGE: "/projects/.sameproject-store"   # 去重快照数据仓（隐藏目录）
+      # SAMEPROJECT_MIRROR: "/projects"                       # 自动展开的人类可读明文项目目录
+
+    volumes:
+      # 存放轻量 SQLite 索引、登录账号与同步日志（放在固态盘速度最快）
+      - ./data:/data
+      # 【可选 · NAS 推荐】机械硬盘挂载目录，与上面 SAMEPROJECT_STORAGE / MIRROR 配合使用
+      # - /volume1/备份中心/AI项目同步:/projects
