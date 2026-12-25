@@ -4,10 +4,14 @@ services:
     restart: unless-stopped
     environment:
       SAMEPROJECT_TOKEN: "${SAMEPROJECT_TOKEN:?Set SAMEPROJECT_TOKEN to a secure random token}"
+      # Optional: split SSD index (/data) from HDD project storage & human-readable mirror
+      # SAMEPROJECT_STORAGE: "/projects/.sameproject-store"
+      # SAMEPROJECT_MIRROR: "/projects"
     ports:
       - "127.0.0.1:8741:8741"
     volumes:
       - sameproject-data:/data
+      # - /volume1/your-hdd-projects:/projects
     cap_drop:
       - ALL
     security_opt:

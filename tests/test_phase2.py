@@ -380,6 +380,45 @@ class Phase2IntegrationTest(unittest.TestCase):
         self.assertEqual(len(dl.get_data()), len(payload))
         dl.close()
 
+    def test_split_ssd_index_hdd_storage_and_readable_mirror(self):
+        from sync_server import create_app
+
+        ssd_data = self.root / "ssd-data"
+        hdd_root = self.root / "hdd-projects"
+        hdd_store = hdd_root / ".sameproject-store"
+        app = create_app(
+            ssd_data, self.master_token,
+            web_user=self.web_user, web_password=self.web_pass,
+            storage=hdd_store, mirror=hdd_root,
+        )
+        tc = app.test_client()
+        self.assertEqual(
+            tc.post("/api/auth/login", json={"username": self.web_user, "password": self.web_pass}).status_code, 200
+        )
+        hdr = {"X-Requested-With": "sameproject-web"}
+        # Create two files
+        tc.put("/api/projects/demo-nas/file", json={"path": "docs/prd.md", "content": "# PRD v1\n"}, headers=hdr)
+        tc.put("/api/projects/demo-nas/file", json={"path": "data/sample.txt", "content": "hello\n"}, headers=hdr)
+
+        # SQLite index lives on SSD; blobs live in HDD hidden store; readable files materialized on HDD mirror
+        self.assertTrue((ssd_data / "sync" / "index.sqlite").is_file())
+        self.assertFalse((ssd_data / "sync" / "blobs").exists())
+        self.assertTrue((hdd_store / "blobs").is_dir())
+        self.assertEqual((hdd_root / "demo-nas" / "docs" / "prd.md").read_text(encoding="utf-8"), "# PRD v1\n")
+        self.assertEqual((hdd_root / "demo-nas" / "data" / "sample.txt").read_text(encoding="utf-8"), "hello\n")
+
+        # Update, rename, and delete propagate cleanly to readable mirror (and remove empty dirs)
+        tc.post("/api/projects/demo-nas/rename", json={"source": "docs/prd.md", "target": "specs/prd.md"}, headers=hdr)
+        self.assertFalse((hdd_root / "demo-nas" / "docs" / "prd.md").exists())
+        self.assertFalse((hdd_root / "demo-nas" / "docs").exists())
+        self.assertEqual((hdd_root / "demo-nas" / "specs" / "prd.md").read_text(encoding="utf-8"), "# PRD v1\n")
+
+        tc.delete("/api/projects/demo-nas/file?path=data/sample.txt", headers=hdr)
+        self.assertFalse((hdd_root / "demo-nas" / "data" / "sample.txt").exists())
+        self.assertFalse((hdd_root / "demo-nas" / "data").exists())
+        # Hidden blob warehouse untouched
+        self.assertTrue((hdd_store / "blobs").is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()

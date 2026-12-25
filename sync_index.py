@@ -2,12 +2,17 @@
 
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import secrets
+import shutil
 import sqlite3
 import stat
 from tempfile import TemporaryDirectory
@@ -15,7 +20,7 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 from handoff import (
-    check_workspace_paths, file_digest, manifest_hash, project_directory, relative_path, update_manifest,
+    check_workspace_paths, file_digest, manifest_hash, project_directory, relative_path, slug, update_manifest,
     validate_manifest,
 )
 from workspace_fs import entry_stat, sync_directory
@@ -24,6 +29,7 @@ from workspace_fs import entry_stat, sync_directory
 HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
 MAX_PROJECT_BYTES = int(os.environ.get("SAMEPROJECT_MAX_PROJECT_BYTES", str(20 * 1024 * 1024 * 1024)))
 WEB_DEVICE_ID = "00000000000000000000000000000001"
+FICLONE = 0x40049409  # Linux Btrfs/XFS copy-on-write reflink ioctl
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS updates (
@@ -138,15 +144,41 @@ def summarize_changes(old_files, new_files):
     return {"added": added, "modified": modified, "deleted": deleted, "renamed": renamed}
 
 
+def _copy_to_mirror(src_path, dst_path):
+    """Copy a blob to the readable mirror using CoW reflink when supported, else 1 MiB chunked copy."""
+    with src_path.open("rb") as src, dst_path.open("wb") as dst:
+        cloned = False
+        if hasattr(fcntl, "ioctl") and os.name == "posix":
+            try:
+                fcntl.ioctl(dst.fileno(), FICLONE, src.fileno())
+                cloned = True
+            except OSError:
+                cloned = False
+        if not cloned:
+            shutil.copyfileobj(src, dst, length=1024 * 1024)
+        dst.flush()
+    try:
+        os.chmod(dst_path, 0o644)
+    except OSError:
+        pass
+
+
 class SyncIndex:
-    def __init__(self, root):
-        self.root = root
-        self.root.mkdir(mode=0o700, exist_ok=True)
+    def __init__(self, root, *, storage_root=None, mirror_root=None):
+        self.root = Path(root)
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         entry_stat(self.root)
-        self.blobs = root / "blobs"
-        self.blobs.mkdir(mode=0o700, exist_ok=True)
+        self.storage = Path(storage_root) if storage_root is not None else self.root
+        self.storage.mkdir(mode=0o700, parents=True, exist_ok=True)
+        entry_stat(self.storage)
+        self.blobs = self.storage / "blobs"
+        self.blobs.mkdir(mode=0o700, parents=True, exist_ok=True)
         entry_stat(self.blobs)
-        self.db = root / "index.sqlite"
+        self.mirror = Path(mirror_root) if mirror_root is not None else None
+        if self.mirror is not None:
+            self.mirror.mkdir(mode=0o755, parents=True, exist_ok=True)
+            entry_stat(self.mirror)
+        self.db = self.root / "index.sqlite"
         entry_stat(self.db)
         with closing(self.connect()) as db:
             db.executescript(SCHEMA)
@@ -159,7 +191,61 @@ class SyncIndex:
         return db
 
     def bundles(self, project):
-        return project_directory(self.root, project)
+        return project_directory(self.storage, project)
+
+    def sync_mirror(self, project, manifest, old_manifest=None):
+        """Incrementally update a human-readable plain-file mirror of the latest project head."""
+        if self.mirror is None:
+            return
+        safe_project = slug(project)
+        project_dir = self.mirror / safe_project
+        project_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+        try:
+            os.chmod(project_dir, 0o755)
+        except OSError:
+            pass
+
+        old_map = {item["path"]: item["sha256"] for item in (old_manifest["files"] if old_manifest else [])}
+        new_map = {item["path"]: item["sha256"] for item in manifest["files"]}
+
+        # Remove files deleted in this revision
+        for rel_str in sorted(set(old_map) - set(new_map)):
+            rel = relative_path(rel_str, portable=True)
+            target = project_dir / rel
+            if target.exists() and not target.is_symlink():
+                target.unlink()
+                parent = target.parent
+                while parent != project_dir:
+                    try:
+                        parent.rmdir()
+                    except OSError:
+                        break
+                    parent = parent.parent
+
+        # Materialize added/modified files (or any file missing on mirror)
+        for rel_str, digest in sorted(new_map.items()):
+            rel = relative_path(rel_str, portable=True)
+            target = project_dir / rel
+            if old_map.get(rel_str) == digest and target.is_file() and not target.is_symlink():
+                continue
+            target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+            blob = self.blob_path(digest)
+            if entry_stat(blob) is not None:
+                with TemporaryDirectory(prefix=".sp-mirror-", dir=target.parent) as stage:
+                    staged = Path(stage) / "file"
+                    _copy_to_mirror(blob, staged)
+                    os.replace(staged, target)
+            else:
+                data_bytes, _ = self.read_version_file(safe_project, manifest["version"], rel_str)
+                if data_bytes is not None:
+                    with TemporaryDirectory(prefix=".sp-mirror-", dir=target.parent) as stage:
+                        staged = Path(stage) / "file"
+                        staged.write_bytes(data_bytes)
+                        try:
+                            os.chmod(staged, 0o644)
+                        except OSError:
+                            pass
+                        os.replace(staged, target)
 
     def blob_path(self, digest):
         digest = check_sha256(digest)
@@ -423,6 +509,7 @@ class SyncIndex:
                                [(project, digest) for digest in set(digests)])
             old_manifest = json.loads(head["manifest"]) if head is not None else None
             self._record_event(db, project, manifest, old_manifest, action=action)
+        self.sync_mirror(project, manifest, old_manifest)
         return {
             "project_id": project, "version": version, "request_id": request_id,
             "base_version": manifest["base_version"], "manifest_sha256": manifest_checksum,
@@ -466,6 +553,7 @@ class SyncIndex:
                        (project, version))
             old_manifest = json.loads(head["manifest"]) if head is not None else None
             self._record_event(db, project, manifest, old_manifest, action="sync")
+        self.sync_mirror(project, manifest, old_manifest)
         return {
             "project_id": project, "version": version, "request_id": request_id,
             "base_version": manifest["base_version"], "manifest_sha256": manifest_checksum,

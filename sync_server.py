@@ -27,12 +27,17 @@ LOGIN_WINDOW_SECONDS = 300
 MAX_LOGIN_FAILURES = 10
 
 
-def create_app(data, token=None, *, web_user=None, web_password=None):
+def create_app(data, token=None, *, web_user=None, web_password=None, storage=None, mirror=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_BLOB_BYTES
-    projects = data / "projects"
+    data = Path(data)
+    raw_storage = storage if storage is not None else os.environ.get("SAMEPROJECT_STORAGE", "").strip()
+    raw_mirror = mirror if mirror is not None else os.environ.get("SAMEPROJECT_MIRROR", "").strip()
+    storage_path = Path(raw_storage) if raw_storage else None
+    mirror_path = Path(raw_mirror) if raw_mirror else None
+    projects = (storage_path / "v1-projects") if storage_path is not None else (data / "projects")
     projects.mkdir(mode=0o700, parents=True, exist_ok=True)
-    index = SyncIndex(data / "sync")
+    index = SyncIndex(data / "sync", storage_root=storage_path, mirror_root=mirror_path)
     master_auth = f"Bearer {token}".encode() if token else None
     web_user = (web_user if web_user is not None else os.environ.get("SAMEPROJECT_WEB_USER", "")).strip()
     web_password = web_password if web_password is not None else os.environ.get("SAMEPROJECT_WEB_PASSWORD", "")
