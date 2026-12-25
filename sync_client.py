@@ -33,6 +33,70 @@ from workspace_merge import MergeConflict, destination_entry, workspace_identity
 IGNORED_DIRS = {"node_modules", "__pycache__", "venv", ".venv"}
 IGNORED_FILES = {"thumbs.db", "desktop.ini"}
 IGNORE_FILENAME = ".sameprojectignore"
+COMPANION_INDEX_FILE = "WORKSPACE_INDEX.md"
+COMPANION_MAX_INDEX_ROWS = 2000
+
+
+def _human_size(num_bytes):
+    if num_bytes < 1024:
+        return f"{num_bytes} B"
+    if num_bytes < 1024 * 1024:
+        return f"{num_bytes / 1024:.1f} KB"
+    if num_bytes < 1024 * 1024 * 1024:
+        return f"{num_bytes / (1024 * 1024):.2f} MB"
+    return f"{num_bytes / (1024 * 1024 * 1024):.2f} GB"
+
+
+def build_companion_index(source_root, project):
+    """Build a deterministic read-only Markdown index of a OneDrive/external folder."""
+    rows = []
+    total_bytes = 0
+    for current_root, dirnames, filenames in os.walk(source_root, followlinks=False):
+        current_path = Path(current_root)
+        kept = []
+        for name in sorted(dirnames):
+            if name.startswith(".") or name.casefold() in IGNORED_DIRS:
+                continue
+            try:
+                info = entry_stat(current_path / name)
+            except ValueError:
+                continue
+            if info is not None and stat.S_ISDIR(info.st_mode):
+                kept.append(name)
+        dirnames[:] = kept
+        for filename in sorted(filenames):
+            if filename.startswith(".") or filename.startswith("~$") or filename.casefold() in IGNORED_FILES:
+                continue
+            candidate = current_path / filename
+            try:
+                info = entry_stat(candidate)
+            except ValueError:
+                continue
+            if info is None or not stat.S_ISREG(info.st_mode):
+                continue
+            rel = candidate.relative_to(source_root).as_posix()
+            size = info.st_size
+            total_bytes += size
+            rows.append((rel, size))
+    rows.sort(key=lambda item: item[0])
+    lines = [
+        f"# 工作区文件索引（OneDrive 伴生模式 · {project}）",
+        "",
+        "> 本文件由 SameProject **只读扫描**外部同步目录自动生成，用于让各端 AI 工具直接了解目录结构，避免重复同步大文件，且绝不向原目录写入任何文件。",
+        "",
+        f"- **文件总数**：{len(rows)}",
+        f"- **总大小**：{_human_size(total_bytes)}（{total_bytes} B）",
+        "",
+        "| 相对路径 | 大小 |",
+        "| --- | ---: |",
+    ]
+    for rel, size in rows[:COMPANION_MAX_INDEX_ROWS]:
+        safe_rel = rel.replace("|", "\\|")
+        lines.append(f"| `{safe_rel}` | {_human_size(size)} |")
+    if len(rows) > COMPANION_MAX_INDEX_ROWS:
+        lines.append(f"\n> 仅展示前 {COMPANION_MAX_INDEX_ROWS} 个文件（共 {len(rows)} 个）。")
+    lines.append("")
+    return "\n".join(lines)
 
 
 def now():
@@ -108,31 +172,51 @@ def matches_ignore(rel_posix, parts, patterns, *, is_dir=False):
 
 def register(args):
     state_root = workspace_path(args.state.expanduser())
-    workstation = workspace_path(args.workspace.expanduser())
-    workstation_id = workspace_identity(workstation)
     project = slug(args.project)
-    raw_files = getattr(args, "file", None) or []
-    raw_dirs = getattr(args, "dir", None) or []
-    track_all = bool(getattr(args, "all", False))
-    ignore = parse_ignore_lines(getattr(args, "ignore", None) or [])
-
-    paths = [relative_path(path, portable=True) for path in raw_files]
-    if paths:
-        check_workspace_paths(paths, portable=True)
-    if (len(paths) > MAX_FILES or any(
-        part.casefold() in {".agents", ".obsidian"} for path in paths for part in path.parts
-    )):
-        raise ValueError("Choose a supported set of project files for continuous sync.")
-
-    dirs = ["."] if track_all else sorted({normalize_dir_spec(item) for item in raw_dirs})
-    if "." in dirs:
+    companion = bool(getattr(args, "companion", False))
+    companion_source = None
+    source_id = None
+    if companion:
+        companion_source = workspace_path(args.workspace.expanduser())
+        source_id = workspace_identity(companion_source)
+        if state_root.is_relative_to(companion_source) or companion_source.is_relative_to(state_root):
+            raise ValueError("Keep the sync state directory and companion source directory separate.")
+        private_directory(state_root)
+        companions_root = state_root / "companions"
+        private_directory(companions_root)
+        workstation = companions_root / project
+        private_directory(workstation)
+        workstation = workspace_path(workstation)
+        workstation_id = workspace_identity(workstation)
+        paths = []
         dirs = ["."]
-    if not paths and not dirs:
-        raise ValueError("Specify --all, --dir, or at least one --file.")
+        ignore = parse_ignore_lines(getattr(args, "ignore", None) or [])
+    else:
+        workstation = workspace_path(args.workspace.expanduser())
+        workstation_id = workspace_identity(workstation)
+        raw_files = getattr(args, "file", None) or []
+        raw_dirs = getattr(args, "dir", None) or []
+        track_all = bool(getattr(args, "all", False))
+        ignore = parse_ignore_lines(getattr(args, "ignore", None) or [])
+
+        paths = [relative_path(path, portable=True) for path in raw_files]
+        if paths:
+            check_workspace_paths(paths, portable=True)
+        if (len(paths) > MAX_FILES or any(
+            part.casefold() in {".agents", ".obsidian"} for path in paths for part in path.parts
+        )):
+            raise ValueError("Choose a supported set of project files for continuous sync.")
+
+        dirs = ["."] if track_all else sorted({normalize_dir_spec(item) for item in raw_dirs})
+        if "." in dirs:
+            dirs = ["."]
+        if not paths and not dirs:
+            raise ValueError("Specify --all, --dir, or at least one --file.")
+
+        if state_root.is_relative_to(workstation) or workstation.is_relative_to(state_root):
+            raise ValueError("Keep the sync state directory and workspace separate.")
 
     origin = server_origin(args.server or os.environ.get("SAMEPROJECT_SERVER", ""), args.allow_http)
-    if state_root.is_relative_to(workstation) or workstation.is_relative_to(state_root):
-        raise ValueError("Keep the sync state directory and workspace separate.")
     private_directory(state_root)
     projects = state_root / "projects"
     private_directory(projects)
@@ -141,6 +225,8 @@ def register(args):
         "binding": uuid4().hex, "project": project, "workspace": str(workstation), "server": origin,
         "allow_http": args.allow_http, "mode": mode, "dirs": dirs, "ignore": ignore,
         "paths": [path.as_posix() for path in paths],
+        "companion": companion,
+        "companion_source": str(companion_source) if companion_source is not None else None,
     }
     with workspace_lock(projects):
         directory = projects / project
@@ -149,15 +235,23 @@ def register(args):
         for existing in projects.iterdir():
             if existing.name.startswith("."):
                 continue
-            existing_workspace = Path(read_json(existing / "binding.json")["workspace"])
-            same_workspace = str(existing_workspace) == str(workstation)
-            if not same_workspace:
-                try:
-                    same_workspace = workspace_identity(existing_workspace) == workstation_id
-                except (OSError, ValueError):
-                    same_workspace = False
-            if same_workspace:
-                raise ValueError("The workspace is already registered to another project.")
+            existing_binding = read_json(existing / "binding.json")
+            existing_paths = [Path(existing_binding["workspace"])]
+            if existing_binding.get("companion_source"):
+                existing_paths.append(Path(existing_binding["companion_source"]))
+            targets = [(workstation, workstation_id)]
+            if companion_source is not None:
+                targets.append((companion_source, source_id))
+            for existing_path in existing_paths:
+                for target_path, target_id in targets:
+                    same_workspace = str(existing_path) == str(target_path)
+                    if not same_workspace:
+                        try:
+                            same_workspace = workspace_identity(existing_path) == target_id
+                        except (OSError, ValueError):
+                            same_workspace = False
+                    if same_workspace:
+                        raise ValueError("The workspace is already registered to another project.")
         device = state_root / "device.json"
         if entry_stat(device) is None:
             write_json(device, {"device_id": uuid4().hex})
@@ -170,14 +264,31 @@ def register(args):
             sync_directory(stage)
             rename_new(stage, directory)
             sync_directory(projects)
-    return {"status": "registered", "project": project, "workspace": str(workstation), "mode": mode}
+    if companion and companion_source is not None and not getattr(args, "_joining", False):
+        index_content = build_companion_index(companion_source, project).encode("utf-8")
+        sync_write(workstation / COMPANION_INDEX_FILE, index_content)
+        handoff_file = workstation / "HANDOFF.md"
+        if entry_stat(handoff_file) is None:
+            starter = (
+                f"# {project} 交接笔记（OneDrive 伴生模式）\n\n"
+                f"- **原资料目录**：由 OneDrive 等外部网盘负责同步大文件（SameProject 只读扫描目录索引，不向原目录写入文件）。\n"
+                f"- **本伴生工作区**：只同步轻量交接笔记、决策结论、待办事项与自动生成的 `{COMPANION_INDEX_FILE}`。\n\n"
+                f"## 当前进展\n- 已启用伴生模式。\n\n## 下一步待办\n- [ ] 在此处记录每次跨设备/跨 AI 工具交接的结论与待办。\n"
+            )
+            sync_write(handoff_file, starter.encode("utf-8"))
+        sync_directory(workstation)
+    return {
+        "status": "registered", "project": project, "workspace": str(workstation), "mode": mode,
+        "companion": companion, "companion_source": str(companion_source) if companion_source is not None else None,
+    }
 
 
 def join(args):
     workstation = args.workspace.expanduser()
     workstation.mkdir(parents=True, exist_ok=True)
-    if not (getattr(args, "file", None) or getattr(args, "dir", None)):
+    if not getattr(args, "companion", False) and not (getattr(args, "file", None) or getattr(args, "dir", None)):
         args.all = True
+    args._joining = True
     register(args)
     return SyncClient(args).sync()
 
@@ -196,6 +307,8 @@ def list_registered(args):
         items.append({
             "project": binding["project"],
             "workspace": binding["workspace"],
+            "companion": bool(binding.get("companion", False)),
+            "companion_source": binding.get("companion_source"),
             "server": binding["server"],
             "mode": binding.get("mode", "files"),
             "head": state.get("head"),
@@ -275,6 +388,10 @@ class SyncClient:
         self.binding = id_string(binding["binding"])
         self.device = id_string(read_json(root / "device.json")["device_id"])
         self.workspace = workspace_path(Path(binding["workspace"]))
+        self.companion = bool(binding.get("companion", False))
+        raw_source = binding.get("companion_source")
+        self.companion_source = Path(raw_source).expanduser() if raw_source else None
+        self._last_index_refresh = 0.0
         self.static_paths = {relative_path(path, portable=True) for path in binding.get("paths", [])}
         if self.static_paths:
             check_workspace_paths(self.static_paths, portable=True)
@@ -407,7 +524,30 @@ class SyncClient:
             raise ValueError(f"Workspace exceeds the {MAX_FILES} tracked file limit.")
         return result
 
+    def refresh_companion_index(self, *, force=False):
+        if not self.companion or self.companion_source is None:
+            return False
+        now_mono = time.monotonic()
+        if not force and (now_mono - self._last_index_refresh) < 10.0:
+            return False
+        self._last_index_refresh = now_mono
+        info = entry_stat(self.companion_source)
+        if info is None or not stat.S_ISDIR(info.st_mode):
+            return False
+        content = build_companion_index(self.companion_source, self.project).encode("utf-8")
+        target = self.workspace / COMPANION_INDEX_FILE
+        existing = read_file(target, MAX_BYTES) if entry_stat(target) is not None else None
+        if existing == content:
+            return False
+        with TemporaryDirectory(prefix=".idx-", dir=self.workspace) as temporary:
+            staged = Path(temporary) / COMPANION_INDEX_FILE
+            sync_write(staged, content)
+            os.replace(staged, target)
+            sync_directory(self.workspace)
+        return True
+
     def stat_signature(self):
+        self.refresh_companion_index(force=False)
         state = read_json(self.directory / "state.json")
         if self.mode == "dirs":
             patterns = self.ignore_patterns()
@@ -435,6 +575,8 @@ class SyncClient:
         return {
             "status": "paused" if state.get("error") else "ready",
             "project": self.project, "workspace": str(self.workspace), "mode": self.mode,
+            "companion": self.companion,
+            "companion_source": str(self.companion_source) if self.companion_source is not None else None,
             "head": state.get("head"), "queued": len(state["queue"]), "last_success": state.get("last_success"),
             "error": state.get("error"), "conflict_directory": state.get("conflict_directory"),
             "pending_journal": str(journal_path(self.workspace)) if journal_path(self.workspace).is_dir() else None,
@@ -879,6 +1021,14 @@ class SyncClient:
                     self.workspace, self.binding, self.project, self.apply,
                     trash_dir=self.trash, trash_days=self.trash_days,
                 )
+                is_empty_join = (
+                    self.companion
+                    and self.state.get("head") is None
+                    and not self.state.get("observed")
+                    and not any(not p.name.startswith(".") for p in self.workspace.iterdir())
+                )
+                if not is_empty_join:
+                    self.refresh_companion_index(force=True)
                 local_hashes, local_loaded = self.capture()
                 self.drain()
                 head = self.remote.head()

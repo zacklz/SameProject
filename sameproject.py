@@ -10,7 +10,8 @@ import sys
 import handoff
 import sync_transport
 from sync_client import SyncClient, join, list_registered, login_cli, logout_cli, register, remote_projects
-from sync_watcher import run_agent, watch
+from sync_daemon import daemon_status, install_daemon, uninstall_daemon
+from sync_watcher import make_log_reporter, run_agent, watch, watch_all
 from workspace_merge import MergeConflict, merge
 
 
@@ -97,13 +98,20 @@ def main():
         ("run", "Sync before and after a foreground harness"),
     ):
         action = commands.add_parser(name, help=description)
-        action.add_argument("--project", required=True)
+        if name == "watch":
+            action.add_argument("--project")
+            action.add_argument("--all-projects", action="store_true", help="Watch all registered projects in one process")
+            action.add_argument("--log-file", type=Path, help="Append JSON sync events to a rotating log file")
+        else:
+            action.add_argument("--project", required=True)
         action.add_argument("--state", type=Path, default=Path.home() / ".sameproject")
         if name in {"register", "join"}:
             action.add_argument("--workspace", type=Path, required=True)
             action.add_argument("--file", action="append", default=[])
             action.add_argument("--dir", action="append", default=[])
             action.add_argument("--all", action="store_true", help="Track all eligible files in the workspace")
+            action.add_argument("--companion", action="store_true",
+                                help="OneDrive/iCloud companion mode: keep source folder read-only and sync handoff notes + workspace index")
             action.add_argument("--ignore", action="append", default=[], help="Glob pattern to exclude in directory mode")
             action.add_argument("--server")
             action.add_argument("--allow-http", action="store_true")
@@ -112,9 +120,20 @@ def main():
             action.add_argument("--poll", type=float, default=0.5)
             action.add_argument("--debounce", type=float, default=1.0)
             action.add_argument("--interval", type=float, default=60)
-            action.set_defaults(action=lambda args: watch(
-                SyncClient(args), poll=args.poll, debounce=args.debounce, interval=args.interval, report=print_sync_event
-            ))
+
+            def run_watch(args):
+                reporter = make_log_reporter(args.log_file, print_sync_event)
+                if args.all_projects:
+                    return watch_all(
+                        args.state, poll=args.poll, debounce=args.debounce, interval=args.interval, report=reporter,
+                    )
+                if not args.project:
+                    raise ValueError("Specify --project <id> or --all-projects.")
+                return watch(
+                    SyncClient(args), poll=args.poll, debounce=args.debounce, interval=args.interval, report=reporter,
+                )
+
+            action.set_defaults(action=run_watch)
         elif name == "status":
             action.set_defaults(action=lambda args: SyncClient(args).status())
         elif name == "history":
@@ -161,6 +180,22 @@ def main():
     projects_parser.add_argument("--state", type=Path, default=Path.home() / ".sameproject")
     projects_parser.add_argument("--allow-http", action="store_true")
     projects_parser.set_defaults(action=remote_projects)
+
+    daemon_parser = commands.add_parser("daemon", help="Manage silent zero-popup background watcher (macOS/Windows)")
+    daemon_parser.add_argument("daemon_action", choices=["install", "uninstall", "status"])
+    daemon_parser.add_argument("--state", type=Path, default=Path.home() / ".sameproject")
+    daemon_parser.add_argument("--poll", type=float, default=1.0)
+    daemon_parser.add_argument("--debounce", type=float, default=1.5)
+    daemon_parser.add_argument("--interval", type=float, default=20.0)
+
+    def run_daemon(args):
+        if args.daemon_action == "install":
+            return install_daemon(args.state, poll=args.poll, debounce=args.debounce, interval=args.interval)
+        if args.daemon_action == "uninstall":
+            return uninstall_daemon(args.state)
+        return daemon_status(args.state)
+
+    daemon_parser.set_defaults(action=run_daemon)
 
     args = parser.parse_args()
     if args.command == "open" and args.dry_run and not args.merge:

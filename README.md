@@ -1,16 +1,17 @@
-# SameProject
+# <img src="docs/assets/sameproject-icon.svg" width="32" height="32" align="absmiddle" alt="SameProject"> SameProject
 
-**简体中文** · [English](README_EN.md)
+**简体中文** · [English](README_EN.md) · **[小白使用指南（推荐先看）](docs/guide.md)**
 
 是否为 Codex 额度耗尽，转战 Antigravity 或 WorkBuddy 后，又得重新讲一遍前因后果、让新的 AI 再读一遍项目目录而苦恼？
 
-SameProject 把你选中的项目资料、上次进展、待办和可移植技能一起交接。换个 AI 工具，打开项目就能从上次停下的地方继续。
+SameProject 把你的项目资料、上次进展、待办和可移植技能在多台设备与多个 AI 工具之间持续同步，并自带**私有 Web 控制台**（按大项目分组、在线阅读编辑 Markdown/图片、历史快照一键回滚、同步日志与设备令牌管理）。
 
 ## 核心功能
 
-- **保存进展**。选定交接笔记、项目资料和 Markdown 技能，打包成一个可回看的版本。
-- **打开项目**。校验文件内容后，在新工作区还原资料和记忆。接手的工具可以加载还原到 `.agents/skills/` 的技能。
-- **打开历史版本**。按版本号恢复较早的交接，方便回看当时的资料和决策。
+- **持续同步与零弹窗守护**：支持整目录追踪（`--all` / `--dir` + `.sameprojectignore`）、内容去重并行传输，以及单进程多项目静默守护（`daemon install`，macOS `LaunchAgent` / Windows `pythonw.exe` 零黑框）。
+- **OneDrive 伴生模式（`--companion`）**：针对已由 OneDrive / iCloud 同步的大目录，绝不重复同步大文件也不向原目录写文件，仅在独立伴生工作区同步交接笔记（`HANDOFF.md`）与自动只读扫描的目录索引（`WORKSPACE_INDEX.md`）。
+- **自带私有 Web 控制台**：账密登录 + 修改密码、浅色/深色/跟随系统主题、按大项目分组折叠并标注中文名与项目 ID、在线阅读/编辑/上传/重命名/安全删除、不可变历史快照回滚、设备令牌签发/轮换/吊销、小白一键复制给 AI 的提示词卡片。
+- **30 天回收站与三方合并防误删**：远端删除或覆盖本地旧文件时自动移入 30 天本地回收站；并发编辑不同段落自动三方合并，冲突不覆盖任何一方。
 
 已验证从 Antigravity（AGY）保存，到 Codex 在另一工作目录恢复并使用项目资料、记忆和 Markdown 技能。
 

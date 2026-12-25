@@ -1,0 +1,262 @@
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+from wsgiref.simple_server import WSGIRequestHandler, make_server
+
+from sync_client import COMPANION_INDEX_FILE, SyncClient, join, list_registered, register
+from sync_daemon import LAUNCHD_LABEL, build_mac_plist, daemon_command, daemon_log_path, windows_pythonw
+from sync_watcher import make_log_reporter, watch_all
+
+from test_sync_index import SERVER_AVAILABLE
+
+
+class QuietRequestHandler(WSGIRequestHandler):
+    def log_message(self, *_):
+        pass
+
+
+class DaemonHelperTest(unittest.TestCase):
+    def test_mac_plist_and_command(self):
+        with TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state"
+            plist = build_mac_plist(state, poll=1.5, debounce=2.0, interval=30.0)
+            self.assertEqual(plist["Label"], LAUNCHD_LABEL)
+            self.assertTrue(plist["RunAtLoad"])
+            self.assertTrue(plist["KeepAlive"])
+            self.assertEqual(plist["ProcessType"], "Background")
+            cmd = plist["ProgramArguments"]
+            self.assertIn("watch", cmd)
+            self.assertIn("--all-projects", cmd)
+            self.assertIn("--log-file", cmd)
+            self.assertEqual(plist["StandardOutPath"], str(daemon_log_path(state)))
+
+    def test_log_reporter_appends_and_rotates(self):
+        with TemporaryDirectory() as tmp:
+            log = Path(tmp) / "watch.log"
+            emit = make_log_reporter(log)
+            emit({"status": "synced", "project": "demo"})
+            lines = log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 1)
+            payload = json.loads(lines[0])
+            self.assertEqual(payload["project"], "demo")
+            self.assertIn("ts", payload)
+            # Trigger rotation by writing > 2 MB directly then emitting again
+            log.write_bytes(b"x" * (2 * 1024 * 1024 + 10))
+            emit({"status": "synced", "project": "after-rotate"})
+            self.assertTrue(log.with_suffix(".log.1").is_file())
+            self.assertIn("after-rotate", log.read_text(encoding="utf-8"))
+
+    def test_windows_pythonw_and_daemon_command(self):
+        with TemporaryDirectory() as tmp:
+            cmd = daemon_command(Path(tmp))
+            self.assertIn("--all-projects", cmd)
+            self.assertTrue(windows_pythonw())
+
+
+@unittest.skipUnless(SERVER_AVAILABLE, "server dependencies")
+class Phase2IntegrationTest(unittest.TestCase):
+    def setUp(self):
+        from sync_server import create_app
+
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.master_token = "p" * 32
+        self.web_user = "小刘忙"
+        self.web_pass = "phase2-secret-pass"
+        self.app = create_app(
+            self.root / "service", self.master_token,
+            web_user=self.web_user, web_password=self.web_pass,
+        )
+        server = make_server("127.0.0.1", 0, self.app, handler_class=QuietRequestHandler)
+        self.addCleanup(server.server_close)
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}"
+
+    def args(self, project, state, workspace, **extra):
+        defaults = {
+            "project": project, "state": state, "workspace": workspace, "file": [],
+            "dir": [], "all": True, "companion": False, "ignore": [], "server": self.url, "allow_http": False,
+        }
+        defaults.update(extra)
+        return SimpleNamespace(**defaults)
+
+    def test_project_grouping_meta_favicon_and_beginner_prompts(self):
+        tc = self.app.test_client()
+        # Public SVG favicon works without login
+        fav = tc.get("/favicon.svg")
+        self.assertEqual(fav.status_code, 200)
+        self.assertIn("image/svg+xml", fav.content_type)
+        self.assertIn("<svg", fav.get_data(as_text=True))
+        self.assertEqual(tc.get("/favicon.ico").status_code, 200)
+
+        # HTML contains beginner copyable AI prompts, grouped collapsible UI, and custom icon
+        html = tc.get("/").get_data(as_text=True)
+        for marker in (
+            "/favicon.svg", "copy-prompt-btn", "prompt-setup", "prompt-resume", "prompt-handoff",
+            "toggle-proj-panel", "toggle-all-groups-btn", "proj-modal", "cur-proj-bar", "id-pill",
+        ):
+            self.assertIn(marker, html)
+
+        # Sign in and create two projects
+        self.assertEqual(
+            tc.post("/api/auth/login", json={"username": self.web_user, "password": self.web_pass}).status_code, 200
+        )
+        hdr = {"X-Requested-With": "sameproject-web"}
+        tc.put("/api/projects/pilot-alpha/file", json={"path": "HANDOFF.md", "content": "# A"}, headers=hdr)
+        tc.put("/api/projects/wolf-prd/file", json={"path": "HANDOFF.md", "content": "# W"}, headers=hdr)
+
+        # Assign group, Chinese display name, and description
+        meta_res = tc.put(
+            "/api/projects/wolf-prd/meta",
+            json={"group_name": "狼人杀产品工作", "display_name": "活动设计文档", "description": "核心 PRD 与素材"},
+            headers=hdr,
+        )
+        self.assertEqual(meta_res.status_code, 200)
+        self.assertEqual(meta_res.json["group_name"], "狼人杀产品工作")
+        self.assertEqual(meta_res.json["display_name"], "活动设计文档")
+
+        got = tc.get("/api/projects/wolf-prd/meta")
+        self.assertEqual(got.status_code, 200)
+        self.assertEqual(got.json["description"], "核心 PRD 与素材")
+
+        # Grouped projects sort before ungrouped projects
+        projs = tc.get("/api/projects").json["projects"]
+        self.assertEqual([p["project_id"] for p in projs], ["wolf-prd", "pilot-alpha"])
+        self.assertEqual(projs[0]["group_name"], "狼人杀产品工作")
+        self.assertEqual(projs[0]["display_name"], "活动设计文档")
+        self.assertEqual(projs[1]["group_name"], "")
+
+    def test_onedrive_companion_mode_is_readonly_and_syncs_handoff_and_index(self):
+        onedrive_a = self.root / "onedrive-a"
+        onedrive_b = self.root / "onedrive-b"
+        state_a = self.root / "state-a"
+        state_b = self.root / "state-b"
+        (onedrive_a / "reports").mkdir(parents=True)
+        (onedrive_a / "reports" / "q1.xlsx").write_bytes(b"excel-binary-data-12345")
+        (onedrive_a / "notes.md").write_text("# Raw Data Notes\n", encoding="utf-8")
+        (onedrive_a / ".DS_Store").write_bytes(b"mac-junk")
+        (onedrive_a / "~$q1.xlsx").write_bytes(b"office-lock")
+        onedrive_b.mkdir(parents=True)
+        (onedrive_b / "reports").mkdir(parents=True)
+        (onedrive_b / "reports" / "q1.xlsx").write_bytes(b"excel-binary-data-12345")
+        (onedrive_b / "notes.md").write_text("# Raw Data Notes\n", encoding="utf-8")
+
+        before_a = sorted(p.relative_to(onedrive_a).as_posix() for p in onedrive_a.rglob("*"))
+        before_b = sorted(p.relative_to(onedrive_b).as_posix() for p in onedrive_b.rglob("*"))
+
+        with patch.dict(os.environ, {"SAMEPROJECT_TOKEN": self.master_token}):
+            reg = register(self.args("data-hub", state_a, onedrive_a, companion=True, all=False))
+            self.assertTrue(reg["companion"])
+            self.assertEqual(Path(reg["companion_source"]), onedrive_a)
+            comp_ws_a = Path(reg["workspace"])
+            self.assertNotEqual(comp_ws_a, onedrive_a)
+            self.assertTrue((comp_ws_a / "HANDOFF.md").is_file())
+            self.assertTrue((comp_ws_a / COMPANION_INDEX_FILE).is_file())
+
+            # OneDrive directory must remain 100% untouched (zero writes)
+            self.assertEqual(sorted(p.relative_to(onedrive_a).as_posix() for p in onedrive_a.rglob("*")), before_a)
+
+            # Check index excludes .DS_Store and ~$ lock files
+            idx_text = (comp_ws_a / COMPANION_INDEX_FILE).read_text(encoding="utf-8")
+            self.assertIn("reports/q1.xlsx", idx_text)
+            self.assertIn("notes.md", idx_text)
+            self.assertNotIn(".DS_Store", idx_text)
+            self.assertNotIn("~$q1.xlsx", idx_text)
+
+            # Sync Device A -> server
+            c_a = SyncClient(self.args("data-hub", state_a, onedrive_a))
+            first = c_a.sync()
+            self.assertEqual(first["status"], "synced")
+            self.assertTrue(first["companion"])
+
+            # Second sync with no OneDrive changes must NOT advance head (deterministic zero-churn)
+            second = c_a.sync()
+            self.assertEqual(second["head"], first["head"])
+
+            # Device B joins in companion mode pointing to its own OneDrive mirror
+            joined = join(self.args("data-hub", state_b, onedrive_b, companion=True, all=False))
+            self.assertEqual(joined["status"], "synced")
+            self.assertEqual(joined["head"], first["head"])
+            comp_ws_b = Path(joined["workspace"])
+            self.assertTrue((comp_ws_b / "HANDOFF.md").is_file())
+            self.assertIn("reports/q1.xlsx", (comp_ws_b / COMPANION_INDEX_FILE).read_text(encoding="utf-8"))
+            # Device B's OneDrive folder must also remain 100% untouched
+            self.assertEqual(sorted(p.relative_to(onedrive_b).as_posix() for p in onedrive_b.rglob("*")), before_b)
+
+            # Add a new file in Device A's OneDrive -> sync updates WORKSPACE_INDEX.md -> Device B receives it
+            (onedrive_a / "reports" / "q2.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+            updated_a = c_a.sync()
+            self.assertNotEqual(updated_a["head"], first["head"])
+
+            c_b = SyncClient(self.args("data-hub", state_b, onedrive_b))
+            # Mirror the file in OneDrive B too (as OneDrive would), then sync
+            (onedrive_b / "reports" / "q2.csv").write_text("a,b\n1,2\n", encoding="utf-8")
+            updated_b = c_b.sync()
+            self.assertIn("reports/q2.csv", (comp_ws_b / COMPANION_INDEX_FILE).read_text(encoding="utf-8"))
+            self.assertEqual(updated_b["status"], "synced")
+
+            # list_registered exposes companion metadata
+            listed = list_registered(SimpleNamespace(state=state_a))["projects"]
+            self.assertEqual(len(listed), 1)
+            self.assertTrue(listed[0]["companion"])
+            self.assertEqual(Path(listed[0]["companion_source"]), onedrive_a)
+
+    def test_watch_all_multi_project_dynamic_discovery_and_isolation(self):
+        state = self.root / "multi-state"
+        ws1 = self.root / "ws-one"
+        ws2 = self.root / "ws-two"
+        ws3 = self.root / "ws-three"
+        for ws, text in ((ws1, "# One\n"), (ws2, "# Two\n"), (ws3, "# Three\n")):
+            ws.mkdir()
+            (ws / "note.md").write_text(text, encoding="utf-8")
+
+        events = []
+        stop = Event()
+
+        with patch.dict(os.environ, {"SAMEPROJECT_TOKEN": self.master_token}):
+            register(self.args("proj-one", state, ws1))
+            register(self.args("proj-two", state, ws2))
+
+            worker = Thread(
+                target=watch_all,
+                kwargs={"state_root": state, "poll": 0.05, "debounce": 0.05, "interval": 0.3,
+                        "report": events.append, "stop": stop.is_set},
+                daemon=True,
+            )
+            worker.start()
+
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                synced = {e.get("project") for e in events if e.get("status") == "synced"}
+                if {"proj-one", "proj-two"}.issubset(synced):
+                    break
+                time.sleep(0.05)
+
+            # Register a 3rd project while watch_all is already running -> picked up automatically!
+            register(self.args("proj-three", state, ws3))
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                synced = {e.get("project") for e in events if e.get("status") == "synced"}
+                if "proj-three" in synced:
+                    break
+                time.sleep(0.05)
+
+            stop.set()
+            worker.join(timeout=5)
+
+            synced_all = {e.get("project") for e in events if e.get("status") == "synced"}
+            self.assertTrue({"proj-one", "proj-two", "proj-three"}.issubset(synced_all))
+
+
+if __name__ == "__main__":
+    unittest.main()

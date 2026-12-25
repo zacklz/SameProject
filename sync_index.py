@@ -74,6 +74,13 @@ CREATE TABLE IF NOT EXISTS web_accounts (
     password_hash TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS project_meta (
+    project TEXT PRIMARY KEY,
+    group_name TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -174,7 +181,14 @@ class SyncIndex:
     def list_projects(self):
         with closing(self.connect()) as db:
             rows = db.execute(
-                "SELECT updates.* FROM heads JOIN updates USING (project, version) ORDER BY project"
+                "SELECT updates.*, "
+                "COALESCE(project_meta.group_name, '') AS group_name, "
+                "COALESCE(project_meta.display_name, '') AS display_name, "
+                "COALESCE(project_meta.description, '') AS description "
+                "FROM heads JOIN updates USING (project, version) "
+                "LEFT JOIN project_meta USING (project) "
+                "ORDER BY CASE WHEN COALESCE(project_meta.group_name, '') = '' THEN 1 ELSE 0 END, "
+                "project_meta.group_name, updates.project"
             ).fetchall()
         items = []
         for row in rows:
@@ -185,8 +199,37 @@ class SyncIndex:
                 "saved_at": manifest["saved_at"],
                 "file_count": len(manifest["files"]),
                 "manifest_sha256": row["manifest_sha256"],
+                "group_name": row["group_name"],
+                "display_name": row["display_name"],
+                "description": row["description"],
             })
         return items
+
+    def get_project_meta(self, project):
+        with closing(self.connect()) as db:
+            row = db.execute(
+                "SELECT project, group_name, display_name, description, updated_at FROM project_meta WHERE project = ?",
+                (project,),
+            ).fetchone()
+        if row is None:
+            return {"project": project, "group_name": "", "display_name": "", "description": "", "updated_at": None}
+        return dict(row)
+
+    def set_project_meta(self, project, *, group_name="", display_name="", description=""):
+        g = str(group_name or "").strip()[:40]
+        n = str(display_name or "").strip()[:60]
+        d = str(description or "").strip()[:200]
+        updated = now_utc().isoformat()
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "INSERT INTO project_meta (project, group_name, display_name, description, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(project) DO UPDATE SET "
+                "group_name=excluded.group_name, display_name=excluded.display_name, "
+                "description=excluded.description, updated_at=excluded.updated_at",
+                (project, g, n, d, updated),
+            )
+        return {"project": project, "group_name": g, "display_name": n, "description": d, "updated_at": updated}
 
     @staticmethod
     def head_row(db, project):

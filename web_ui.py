@@ -1,4 +1,31 @@
-"""Self-contained Web Console HTML/CSS/JS for SameProject (zero external CDN dependencies)."""
+"""Self-contained Web Console HTML/CSS/JS and vector brand icon for SameProject (zero external CDN dependencies)."""
+
+ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="sp-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="52%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <linearGradient id="sp-card" x1="27" y1="22" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E0F2FE"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#sp-bg)"/>
+  <rect x="12" y="12" width="24" height="29" rx="6" fill="#FFFFFF" fill-opacity="0.22" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="1.6"/>
+  <rect x="16.5" y="19" width="12" height="2.4" rx="1.2" fill="#FFFFFF" fill-opacity="0.65"/>
+  <rect x="16.5" y="24.5" width="8.5" height="2.4" rx="1.2" fill="#FFFFFF" fill-opacity="0.45"/>
+  <rect x="28" y="23" width="24" height="29" rx="6" fill="url(#sp-card)"/>
+  <rect x="33" y="30.5" width="14" height="2.8" rx="1.4" fill="#2563EB"/>
+  <rect x="33" y="36.5" width="10" height="2.8" rx="1.4" fill="#4F46E5" fill-opacity="0.72"/>
+  <rect x="33" y="42.5" width="12" height="2.8" rx="1.4" fill="#0EA5E9" fill-opacity="0.72"/>
+  <path d="M40.5 13.5 C46.5 13.5 50.5 16.5 50.5 20.2" stroke="#7DD3FC" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M47.6 18.6 L50.6 20.9 L52.8 17.9" stroke="#7DD3FC" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M23.5 50.5 C17.5 50.5 13.5 47.5 13.5 43.8" stroke="#FFFFFF" stroke-opacity="0.9" stroke-width="2.6" stroke-linecap="round"/>
+  <path d="M16.4 45.4 L13.4 43.1 L11.2 46.1" stroke="#FFFFFF" stroke-opacity="0.9" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+"""
 
 WEB_HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -6,6 +33,7 @@ WEB_HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SameProject 控制台</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <script>
 (function(){
   try {
@@ -134,8 +162,12 @@ WEB_HTML = r"""<!DOCTYPE html>
     height: 54px; background: var(--surface); border-bottom: 1px solid var(--border);
     display: flex; align-items: center; justify-content: space-between; padding: 0 18px; flex-shrink: 0; gap: 12px;
   }
-  .brand { font-weight: 700; font-size: 16px; display: flex; align-items: center; gap: 8px; }
-  .brand-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--success); display: inline-block; }
+  .brand { font-weight: 700; font-size: 16px; display: flex; align-items: center; gap: 9px; letter-spacing: -.01em; }
+  .brand-logo { width: 26px; height: 26px; display: block; flex-shrink: 0; border-radius: 7px; }
+  .login-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+  .login-brand img { width: 42px; height: 42px; border-radius: 11px; flex-shrink: 0; }
+  .login-brand h1 { margin: 0; font-size: 20px; line-height: 1.2; }
+  .login-brand p { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; }
   .tabs { display: flex; gap: 4px; }
   .tab { border: none; background: transparent; padding: 7px 13px; border-radius: 7px; color: var(--muted); font-weight: 500; }
   .tab.active { background: var(--primary-soft); color: var(--primary); }
@@ -143,22 +175,74 @@ WEB_HTML = r"""<!DOCTYPE html>
 
   main { flex: 1; display: flex; overflow: hidden; }
   .sidebar {
-    width: 280px; background: var(--surface); border-right: 1px solid var(--border);
+    width: 310px; background: var(--surface); border-right: 1px solid var(--border);
     display: flex; flex-direction: column; flex-shrink: 0; overflow: hidden;
   }
-  .side-sec { padding: 12px; border-bottom: 1px solid var(--border); }
-  .side-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
-  .proj-list { max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
-  .proj-item { padding: 7px 10px; border-radius: 7px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; }
+  .side-sec { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  .side-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .side-title-left { display: flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; }
+  .side-title-left:hover { color: var(--text); }
+  .proj-list { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+  .proj-list.collapsed { display: none; }
+  .proj-group { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); overflow: hidden; }
+  .proj-group-hdr {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    padding: 6px 9px; cursor: pointer; user-select: none; font-size: 12px; font-weight: 600; color: var(--text);
+    background: var(--surface-2);
+  }
+  .proj-group-hdr:hover { filter: brightness(.97); }
+  .proj-group-left { display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .proj-group-chev { font-size: 11px; color: var(--muted); width: 12px; text-align: center; flex-shrink: 0; }
+  .proj-group-body { display: flex; flex-direction: column; gap: 2px; padding: 4px; background: var(--surface); }
+  .proj-group.collapsed .proj-group-body { display: none; }
+  .proj-item {
+    padding: 7px 8px; border-radius: 7px; cursor: pointer; display: flex; flex-direction: column; gap: 3px;
+    border: 1px solid transparent; transition: .12s;
+  }
   .proj-item:hover { background: var(--surface-2); }
-  .proj-item.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
-  .badge { font-size: 11px; padding: 1px 6px; border-radius: 99px; background: var(--surface-2); color: var(--muted); }
+  .proj-item.active { background: var(--primary-soft); border-color: var(--primary-badge); }
+  .proj-row-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .proj-name { font-size: 13px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .proj-item.active .proj-name { color: var(--primary); }
+  .proj-row-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .id-pill {
+    font-family: var(--mono); font-size: 11px; color: var(--muted); background: var(--surface-2);
+    padding: 1px 6px; border-radius: 5px; max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .id-pill:hover { color: var(--primary); background: var(--primary-soft); }
+  .proj-desc { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .icon-btn {
+    border: none; background: transparent; color: var(--muted); padding: 2px 5px; border-radius: 5px; font-size: 12px; line-height: 1;
+  }
+  .icon-btn:hover { background: var(--surface-2); color: var(--text); }
+  .badge { font-size: 11px; padding: 1px 6px; border-radius: 99px; background: var(--surface-2); color: var(--muted); flex-shrink: 0; }
   .proj-item.active .badge { background: var(--primary-badge); color: var(--primary); }
 
+  .cur-proj-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 18px;
+    background: var(--surface-2); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); flex-wrap: wrap;
+  }
+  .cur-proj-bar strong { color: var(--text); font-size: 13px; }
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(15,23,42,.52); display: flex; align-items: center; justify-content: center;
+    padding: 16px; z-index: 1000;
+  }
+  .modal-card {
+    width: 100%; max-width: 440px; background: var(--surface); border: 1px solid var(--border);
+    border-radius: 14px; padding: 22px 24px; box-shadow: var(--shadow);
+  }
+  .modal-card h3 { margin: 0 0 14px; font-size: 16px; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
   .file-tree { flex: 1; overflow-y: auto; padding: 8px 10px 20px; }
-  .tree-dir { font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px 6px 2px; margin-top: 4px; word-break: break-all; }
+  .tree-dir {
+    font-size: 12px; font-weight: 600; color: var(--muted); padding: 5px 6px; margin-top: 4px;
+    word-break: break-all; cursor: pointer; user-select: none; border-radius: 6px; display: flex; align-items: center; gap: 5px;
+  }
+  .tree-dir:hover { background: var(--surface-2); color: var(--text); }
+  .tree-dir-files.collapsed { display: none; }
   .tree-file {
-    padding: 5px 8px; border-radius: 6px; cursor: pointer; display: flex; justify-content: space-between;
+    padding: 5px 8px 5px 14px; border-radius: 6px; cursor: pointer; display: flex; justify-content: space-between;
     align-items: center; gap: 6px; font-size: 13px; word-break: break-all;
   }
   .tree-file:hover { background: var(--surface-2); }
@@ -223,8 +307,13 @@ WEB_HTML = r"""<!DOCTYPE html>
 <div id="login-view" class="hidden">
   <button class="sm login-theme theme-toggle" type="button" title="切换浅色/深色/跟随系统"></button>
   <div class="login-card">
-    <h1>SameProject</h1>
-    <p id="login-subtitle">私有跨设备项目同步与文档控制台</p>
+    <div class="login-brand">
+      <img src="/favicon.svg" alt="SameProject">
+      <div>
+        <h1>SameProject</h1>
+        <p id="login-subtitle">私有跨设备项目同步与文档控制台</p>
+      </div>
+    </div>
     <form id="login-form">
       <div id="cred-fields">
         <div class="field"><label>用户名</label><input id="u-input" type="text" autocomplete="username" placeholder="输入管理员账号"></div>
@@ -242,7 +331,7 @@ WEB_HTML = r"""<!DOCTYPE html>
 
 <div id="app-view" class="hidden">
   <header>
-    <div class="brand"><span class="brand-dot"></span> SameProject</div>
+    <div class="brand"><img class="brand-logo" src="/favicon.svg" alt="SameProject"> SameProject</div>
     <div class="tabs">
       <button class="tab active" data-tab="files">文件与阅读</button>
       <button class="tab" data-tab="history">历史快照</button>
@@ -260,15 +349,34 @@ WEB_HTML = r"""<!DOCTYPE html>
   <main id="tab-files">
     <aside class="sidebar">
       <div class="side-sec">
-        <div class="side-title"><span>项目列表</span><button class="sm" id="new-proj-btn">+ 新建</button></div>
+        <div class="side-title">
+          <span class="side-title-left" id="toggle-proj-panel" title="展开/收起项目列表">
+            <span id="proj-panel-chev">▾</span>
+            <span>项目列表</span>
+            <span id="proj-total-badge" class="badge">0</span>
+          </span>
+          <div style="display:flex;gap:4px">
+            <button class="sm" id="toggle-all-groups-btn" title="全部展开或收起分组">收起分组</button>
+            <button class="sm primary" id="new-proj-btn">+ 新建</button>
+          </div>
+        </div>
         <div id="proj-list" class="proj-list"></div>
       </div>
-      <div class="side-sec" style="padding:8px 12px">
+      <div class="side-sec" style="padding:8px 12px;display:flex;gap:6px;align-items:center">
         <input id="file-filter" type="text" placeholder="搜索文件名..." style="padding:6px 9px;font-size:12px">
       </div>
       <div id="file-tree" class="file-tree"></div>
     </aside>
     <section class="content">
+      <div id="cur-proj-bar" class="cur-proj-bar hidden">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="badge" id="cur-proj-group">未分组</span>
+          <strong id="cur-proj-title"></strong>
+          <span class="id-pill" id="cur-proj-id" title="点击复制项目 ID" style="cursor:pointer"></span>
+          <span id="cur-proj-desc"></span>
+        </div>
+        <button class="sm" id="edit-proj-meta-btn">✎ 编辑分组/名称</button>
+      </div>
       <div id="snapshot-banner" class="banner hidden" style="margin:10px 18px 0">
         <span id="snapshot-banner-text"></span>
         <div style="display:flex;gap:6px">
@@ -354,11 +462,71 @@ WEB_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="row-card">
-        <h3 style="margin:0 0 8px">快速接入命令</h3>
-        <pre class="code-view" id="cli-help-box" style="margin:0"></pre>
+        <h3 style="margin:0 0 8px">小白一键接入（复制发给你的 AI 工具即可）</h3>
+        <p style="margin:0 0 12px;color:var(--muted);font-size:13px">不用自己敲命令！把下面对应场景的话复制发给你正在用的 AI 工具（如 <strong>Codex / WorkBuddy / Antigravity / Claude Code</strong> 等），让它直接替你操作：</p>
+
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div style="border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--surface-2)">
+            <div class="grid-2" style="margin-bottom:6px">
+              <strong>① 首次在这台电脑安装并接入 SameProject</strong>
+              <button class="sm primary copy-prompt-btn" data-target="prompt-setup">复制提示词</button>
+            </div>
+            <pre id="prompt-setup" style="margin:0;white-space:pre-wrap;font-family:var(--sans);font-size:13px;line-height:1.6"></pre>
+          </div>
+
+          <div style="border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--surface-2)">
+            <div class="grid-2" style="margin-bottom:6px">
+              <strong>② 换设备 / 换 AI 后，让新工具接手继续干活</strong>
+              <button class="sm primary copy-prompt-btn" data-target="prompt-resume">复制提示词</button>
+            </div>
+            <pre id="prompt-resume" style="margin:0;white-space:pre-wrap;font-family:var(--sans);font-size:13px;line-height:1.6"></pre>
+          </div>
+
+          <div style="border:1px solid var(--border);border-radius:8px;padding:12px;background:var(--surface-2)">
+            <div class="grid-2" style="margin-bottom:6px">
+              <strong>③ 准备下班 / 切换工具前，让当前 AI 做好交接</strong>
+              <button class="sm primary copy-prompt-btn" data-target="prompt-handoff">复制提示词</button>
+            </div>
+            <pre id="prompt-handoff" style="margin:0;white-space:pre-wrap;font-family:var(--sans);font-size:13px;line-height:1.6"></pre>
+          </div>
+        </div>
+
+        <details style="margin-top:14px">
+          <summary style="cursor:pointer;font-size:12px;color:var(--muted)">高级：手动命令行参考（开发者用）</summary>
+          <pre class="code-view" id="cli-help-box" style="margin:10px 0 0"></pre>
+        </details>
       </div>
     </div>
   </section>
+</div>
+
+<div id="proj-modal" class="modal-backdrop hidden">
+  <div class="modal-card">
+    <h3 id="proj-modal-title">编辑项目信息</h3>
+    <form id="proj-modal-form">
+      <div class="field" id="pm-id-field">
+        <label>项目 ID（英文/数字/连字符，如 wolf-activity）</label>
+        <input id="pm-id" type="text" placeholder="如：wolf-activity" required>
+      </div>
+      <div class="field">
+        <label>所属大项目 / 分组（如：狼人杀产品工作、测试试点、个人工具）</label>
+        <input id="pm-group" type="text" list="pm-group-list" placeholder="留空归入「未分组」">
+        <datalist id="pm-group-list"></datalist>
+      </div>
+      <div class="field">
+        <label>项目中文名称（让人一眼看懂这是什么）</label>
+        <input id="pm-name" type="text" placeholder="如：活动设计文档与素材">
+      </div>
+      <div class="field">
+        <label>一句话说明（可选）</label>
+        <input id="pm-desc" type="text" placeholder="如：存放活动 PRD、排期和配图">
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="pm-cancel">取消</button>
+        <button type="submit" class="primary" id="pm-submit">保存</button>
+      </div>
+    </form>
+  </div>
 </div>
 
 <div id="toast" class="toast hidden"></div>
@@ -548,15 +716,24 @@ async function init() {
   $('whoami').textContent = status.user;
   $('login-view').classList.add('hidden');
   $('app-view').classList.remove('hidden');
+  $('prompt-setup').textContent =
+`请帮我在这台电脑上配置 SameProject 跨工具同步：
+1. 如果本机还没有客户端，请从 https://github.com/zacklz/sameproject 下载到 ~/.local/share/sameproject，并把其中的 .agents/skills/sameproject 安装为个人技能。
+2. 连接到我的私有同步服务：${location.origin}（我会通过账密登录或在控制台签发的设备令牌授权，不要让我在聊天里发密码）。
+3. 装好后帮我查看服务端已有哪些项目，并问我要同步到本机哪个文件夹；顺便帮我配置后台静默同步（不要弹窗）。`;
+  $('prompt-resume').textContent =
+`请用 SameProject 同步并接手当前项目：先拉取最新内容，阅读项目里的交接笔记（如 HANDOFF.md 或 notes/progress.md），用几句话告诉我上次做到哪里、定过哪些结论以及下一步待办，确认后我们接着做。`;
+  $('prompt-handoff').textContent =
+`我准备换一台电脑（或换一个 AI 工具）继续这个项目。请把本轮已经确认的结论、完成的工作、关键文件路径和下一步待办整理写进项目的交接笔记（如 HANDOFF.md 或 notes/progress.md），并用 SameProject 同步上传到服务端，告诉我同步结果。`;
   $('cli-help-box').textContent =
-`# 1. 账密登录（自动保存设备令牌，无需手动配环境变量）
+`# 1. 账密登录（自动保存设备令牌，无需配环境变量）
 python3 ~/.local/share/sameproject/sameproject.py login --server ${location.origin} --label "我的设备"
 
-# 2. 一键接入已有项目（全部文件自动同步）
+# 2. 一键接入已有项目（全目录同步）
 python3 ~/.local/share/sameproject/sameproject.py join --project <项目ID> --workspace <本地目录> --server ${location.origin}
 
-# 3. 后台实时监听
-python3 ~/.local/share/sameproject/sameproject.py watch --project <项目ID>`;
+# 3. 安装零弹窗静默后台守护（自动同步本机全部已绑定项目）
+python3 ~/.local/share/sameproject/sameproject.py daemon install`;
   $('password-card').classList.toggle('hidden', state.authMode !== 'password');
   await loadProjects();
 }
@@ -622,26 +799,211 @@ async function loadProjects() {
   }
 }
 
+function loadCollapsedSet(key) {
+  try { return new Set(JSON.parse(localStorage.getItem(key) || '[]')); } catch { return new Set(); }
+}
+function saveCollapsedSet(key, set) {
+  try { localStorage.setItem(key, JSON.stringify(Array.from(set))); } catch {}
+}
+const collapsedGroups = loadCollapsedSet('sp_collapsed_groups');
+const collapsedDirs = loadCollapsedSet('sp_collapsed_dirs');
+let projPanelCollapsed = false;
+try { projPanelCollapsed = localStorage.getItem('sp_proj_panel_collapsed') === '1'; } catch {}
+
+function projectLabel(p) {
+  if (!p) return '';
+  return p.display_name ? `${p.display_name} (${p.project_id})` : p.project_id;
+}
+function findProject(id) {
+  return state.projects.find(p => p.project_id === id) || null;
+}
+
+function updateProjPanelUI() {
+  $('proj-list').classList.toggle('collapsed', projPanelCollapsed);
+  $('proj-panel-chev').textContent = projPanelCollapsed ? '▸' : '▾';
+  $('toggle-all-groups-btn').classList.toggle('hidden', projPanelCollapsed);
+}
+$('toggle-proj-panel').addEventListener('click', () => {
+  projPanelCollapsed = !projPanelCollapsed;
+  try { localStorage.setItem('sp_proj_panel_collapsed', projPanelCollapsed ? '1' : '0'); } catch {}
+  updateProjPanelUI();
+});
+$('toggle-all-groups-btn').addEventListener('click', () => {
+  const names = Array.from(new Set(state.projects.map(p => p.group_name || '未分组')));
+  const allCollapsed = names.length > 0 && names.every(n => collapsedGroups.has(n));
+  if (allCollapsed) names.forEach(n => collapsedGroups.delete(n));
+  else names.forEach(n => collapsedGroups.add(n));
+  saveCollapsedSet('sp_collapsed_groups', collapsedGroups);
+  renderProjects();
+});
+
+let modalMode = 'edit';
+let modalProjectId = null;
+function openProjectModal(mode, projectObj = null) {
+  modalMode = mode;
+  modalProjectId = projectObj ? projectObj.project_id : null;
+  const groups = Array.from(new Set(state.projects.map(p => p.group_name).filter(Boolean))).sort();
+  $('pm-group-list').innerHTML = groups.map(g => `<option value="${esc(g)}"></option>`).join('');
+  if (mode === 'create') {
+    $('proj-modal-title').textContent = '新建同步项目';
+    $('pm-id-field').classList.remove('hidden');
+    $('pm-id').required = true;
+    $('pm-id').value = '';
+    $('pm-group').value = '';
+    $('pm-name').value = '';
+    $('pm-desc').value = '';
+    $('pm-submit').textContent = '创建项目';
+  } else {
+    $('proj-modal-title').textContent = `编辑项目信息 · ${projectObj.project_id}`;
+    $('pm-id-field').classList.add('hidden');
+    $('pm-id').required = false;
+    $('pm-id').value = projectObj.project_id;
+    $('pm-group').value = projectObj.group_name || '';
+    $('pm-name').value = projectObj.display_name || '';
+    $('pm-desc').value = projectObj.description || '';
+    $('pm-submit').textContent = '保存修改';
+  }
+  $('proj-modal').classList.remove('hidden');
+  (mode === 'create' ? $('pm-id') : $('pm-group')).focus();
+}
+function closeProjectModal() { $('proj-modal').classList.add('hidden'); }
+$('pm-cancel').addEventListener('click', closeProjectModal);
+$('proj-modal').addEventListener('click', (e) => { if (e.target === $('proj-modal')) closeProjectModal(); });
+$('proj-modal-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const group_name = $('pm-group').value.trim();
+  const display_name = $('pm-name').value.trim();
+  const description = $('pm-desc').value.trim();
+  try {
+    if (modalMode === 'create') {
+      const id = $('pm-id').value.trim();
+      if (!id) return;
+      const title = display_name || id;
+      await api(`/api/projects/${encodeURIComponent(id)}/file`, {
+        method: 'PUT', json: {path: 'HANDOFF.md', content: `# ${title}\n\n## 当前进展\n- 项目已创建（ID：\`${id}\`）。\n`},
+      });
+      await api(`/api/projects/${encodeURIComponent(id)}/meta`, {
+        method: 'PUT', json: {group_name, display_name, description},
+      });
+      state.project = id;
+      state.file = 'HANDOFF.md';
+      closeProjectModal();
+      await loadProjects();
+      toast('项目已创建');
+    } else {
+      await api(`/api/projects/${encodeURIComponent(modalProjectId)}/meta`, {
+        method: 'PUT', json: {group_name, display_name, description},
+      });
+      closeProjectModal();
+      await loadProjects();
+      toast('项目分组与名称已更新');
+    }
+  } catch (err) { toast('操作失败：' + err.message); }
+});
+
+function renderCurrentProjectBar() {
+  const bar = $('cur-proj-bar');
+  const p = findProject(state.project);
+  if (!p) { bar.classList.add('hidden'); return; }
+  bar.classList.remove('hidden');
+  $('cur-proj-group').textContent = p.group_name || '未分组';
+  $('cur-proj-title').textContent = p.display_name || p.project_id;
+  $('cur-proj-id').textContent = `ID: ${p.project_id}`;
+  $('cur-proj-desc').textContent = p.description ? `· ${p.description}` : '';
+}
+$('cur-proj-id').addEventListener('click', async () => {
+  if (!state.project) return;
+  await navigator.clipboard.writeText(state.project);
+  toast(`已复制项目 ID：${state.project}`);
+});
+$('edit-proj-meta-btn').addEventListener('click', () => {
+  const p = findProject(state.project);
+  if (p) openProjectModal('edit', p);
+});
+
 function renderProjects() {
+  updateProjPanelUI();
+  $('proj-total-badge').textContent = String(state.projects.length);
   const list = $('proj-list');
   list.innerHTML = '';
   const sel = $('hist-proj-select');
   sel.innerHTML = '';
   if (!state.projects.length) {
-    list.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:6px">暂无项目，点右上角新建或从客户端同步</div>';
+    list.innerHTML = '<div style="color:var(--muted);font-size:12px;padding:6px">暂无项目，点右上角「+ 新建」或从客户端同步</div>';
+    renderCurrentProjectBar();
     return;
   }
+
+  const groups = new Map();
   for (const p of state.projects) {
-    const div = document.createElement('div');
-    div.className = 'proj-item' + (p.project_id === state.project ? ' active' : '');
-    div.innerHTML = `<span>${esc(p.project_id)}</span><span class="badge">${p.file_count}</span>`;
-    div.onclick = () => selectProject(p.project_id, null);
-    list.appendChild(div);
-    const opt = document.createElement('option');
-    opt.value = p.project_id; opt.textContent = `${p.project_id} (${p.file_count} 文件)`;
-    if (p.project_id === state.project) opt.selected = true;
-    sel.appendChild(opt);
+    const g = p.group_name || '未分组';
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(p);
   }
+  const allCollapsed = Array.from(groups.keys()).every(g => collapsedGroups.has(g));
+  $('toggle-all-groups-btn').textContent = allCollapsed ? '展开分组' : '收起分组';
+
+  for (const [gName, items] of groups.entries()) {
+    const grp = document.createElement('div');
+    const isCollapsed = collapsedGroups.has(gName);
+    grp.className = 'proj-group' + (isCollapsed ? ' collapsed' : '');
+
+    const hdr = document.createElement('div');
+    hdr.className = 'proj-group-hdr';
+    hdr.innerHTML = `
+      <span class="proj-group-left">
+        <span class="proj-group-chev">${isCollapsed ? '▸' : '▾'}</span>
+        <span>${esc(gName)}</span>
+      </span>
+      <span class="badge">${items.length}</span>`;
+    hdr.onclick = () => {
+      if (collapsedGroups.has(gName)) collapsedGroups.delete(gName);
+      else collapsedGroups.add(gName);
+      saveCollapsedSet('sp_collapsed_groups', collapsedGroups);
+      renderProjects();
+    };
+    grp.appendChild(hdr);
+
+    const body = document.createElement('div');
+    body.className = 'proj-group-body';
+    for (const p of items) {
+      const div = document.createElement('div');
+      div.className = 'proj-item' + (p.project_id === state.project ? ' active' : '');
+      const titleText = p.display_name || p.project_id;
+      div.innerHTML = `
+        <div class="proj-row-top">
+          <span class="proj-name" title="${esc(titleText)}">${esc(titleText)}</span>
+          <div style="display:flex;align-items:center;gap:4px;flex-shrink:0">
+            <span class="badge" title="文件数">${p.file_count}</span>
+            <button type="button" class="icon-btn edit-meta-btn" title="编辑分组/名称">✎</button>
+          </div>
+        </div>
+        <div class="proj-row-meta">
+          <span class="id-pill copy-id-pill" title="点击复制项目 ID：${esc(p.project_id)}">ID: ${esc(p.project_id)}</span>
+        </div>
+        ${p.description ? `<div class="proj-desc" title="${esc(p.description)}">${esc(p.description)}</div>` : ''}`;
+      div.onclick = () => selectProject(p.project_id, null);
+      div.querySelector('.edit-meta-btn').onclick = (e) => {
+        e.stopPropagation();
+        openProjectModal('edit', p);
+      };
+      div.querySelector('.copy-id-pill').onclick = async (e) => {
+        e.stopPropagation();
+        await navigator.clipboard.writeText(p.project_id);
+        toast(`已复制项目 ID：${p.project_id}`);
+      };
+      body.appendChild(div);
+
+      const opt = document.createElement('option');
+      opt.value = p.project_id;
+      opt.textContent = `[${gName}] ${projectLabel(p)} · ${p.file_count} 文件`;
+      if (p.project_id === state.project) opt.selected = true;
+      sel.appendChild(opt);
+    }
+    grp.appendChild(body);
+    list.appendChild(grp);
+  }
+  renderCurrentProjectBar();
 }
 
 async function selectProject(project, version = null) {
@@ -687,10 +1049,23 @@ function renderTree() {
     groups.get(dir).push(f);
   }
   for (const [dir, items] of groups.entries()) {
+    const dirKey = `${state.project}::${dir}`;
+    const isCollapsed = Boolean(dir) && !kw && collapsedDirs.has(dirKey);
+    let container = tree;
     if (dir) {
       const h = document.createElement('div');
-      h.className = 'tree-dir'; h.textContent = '📁 ' + dir;
+      h.className = 'tree-dir';
+      h.innerHTML = `<span class="proj-group-chev">${isCollapsed ? '▸' : '▾'}</span><span>📁 ${esc(dir)}</span><span class="badge" style="margin-left:auto">${items.length}</span>`;
+      h.onclick = () => {
+        if (collapsedDirs.has(dirKey)) collapsedDirs.delete(dirKey);
+        else collapsedDirs.add(dirKey);
+        saveCollapsedSet('sp_collapsed_dirs', collapsedDirs);
+        renderTree();
+      };
       tree.appendChild(h);
+      container = document.createElement('div');
+      container.className = 'tree-dir-files' + (isCollapsed ? ' collapsed' : '');
+      tree.appendChild(container);
     }
     for (const f of items) {
       const name = f.path.includes('/') ? f.path.slice(f.path.lastIndexOf('/') + 1) : f.path;
@@ -698,7 +1073,7 @@ function renderTree() {
       el.className = 'tree-file' + (f.path === state.file ? ' active' : '');
       el.innerHTML = `<span>${esc(name)}</span><span class="tree-size">${fmtSize(f.size)}</span>`;
       el.onclick = () => openFile(f.path);
-      tree.appendChild(el);
+      container.appendChild(el);
     }
   }
 }
@@ -787,19 +1162,7 @@ $('dl-btn').addEventListener('click', () => {
   location.href = `/api/projects/${encodeURIComponent(state.project)}/raw?${q.toString()}`;
 });
 
-$('new-proj-btn').addEventListener('click', async () => {
-  const id = prompt('输入新项目 ID（小写字母、数字、连字符，如 my-notes）：');
-  if (!id) return;
-  try {
-    await api(`/api/projects/${encodeURIComponent(id.trim())}/file`, {
-      method: 'PUT', json: {path: 'notes/progress.md', content: `# ${id.trim()}\n\n## 当前进展\n- 项目已创建。\n`},
-    });
-    state.project = id.trim();
-    state.file = 'notes/progress.md';
-    await loadProjects();
-    toast('项目已创建');
-  } catch (err) { toast('创建失败：' + err.message); }
-});
+$('new-proj-btn').addEventListener('click', () => openProjectModal('create'));
 
 $('new-file-btn').addEventListener('click', async () => {
   const rel = prompt('输入相对文件路径（如 notes/todo.md）：', 'notes/');
@@ -950,9 +1313,11 @@ async function loadLogs() {
   for (const ev of data.events) {
     const card = document.createElement('div');
     card.className = 'row-card';
+    const projObj = findProject(ev.project);
+    const projDisplay = projObj ? projectLabel(projObj) : ev.project;
     card.innerHTML = `
       <div class="meta">
-        <strong>${esc(ev.project)}</strong>
+        <strong>${esc(projDisplay)}</strong>
         <span>🕒 ${fmtTime(ev.created_at)}</span>
         <span>💻 ${esc(ev.device_label)}</span>
         <span>🏷 ${esc(ev.action)}</span>
@@ -1016,6 +1381,14 @@ $('create-token-btn').addEventListener('click', async () => {
 $('copy-token-btn').addEventListener('click', async () => {
   await navigator.clipboard.writeText($('issued-token-val').textContent);
   toast('已复制到剪贴板');
+});
+document.querySelectorAll('.copy-prompt-btn').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    const el = $(btn.dataset.target);
+    if (!el) return;
+    await navigator.clipboard.writeText(el.textContent);
+    toast('已复制，直接粘贴发给你的 AI 工具即可');
+  });
 });
 
 init().catch(err => toast(err.message));

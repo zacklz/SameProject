@@ -82,7 +82,10 @@ def create_app(data, token=None, *, web_user=None, web_password=None):
 
     @app.before_request
     def check_auth():
-        public = {"/healthz", "/", "/api/auth/status", "/api/auth/login", "/api/auth/logout", "/api/auth/token"}
+        public = {
+            "/healthz", "/", "/favicon.svg", "/favicon.ico",
+            "/api/auth/status", "/api/auth/login", "/api/auth/logout", "/api/auth/token",
+        }
         if request.path in public:
             return None
         if valid_bearer():
@@ -112,6 +115,12 @@ def create_app(data, token=None, *, web_user=None, web_password=None):
     @app.get("/")
     def web_console():
         return Response(WEB_HTML, mimetype="text/html; charset=utf-8")
+
+    @app.get("/favicon.svg")
+    @app.get("/favicon.ico")
+    def web_favicon():
+        from web_ui import ICON_SVG
+        return Response(ICON_SVG, mimetype="image/svg+xml; charset=utf-8")
 
     @app.get("/api/auth/status")
     def auth_status():
@@ -191,6 +200,28 @@ def create_app(data, token=None, *, web_user=None, web_password=None):
     @app.get("/api/projects")
     def api_projects():
         return {"projects": index.list_projects()}
+
+    @app.get("/api/projects/<project>/meta")
+    def api_get_project_meta(project):
+        try:
+            slug(project)
+        except ValueError:
+            abort(400)
+        return index.get_project_meta(project)
+
+    @app.put("/api/projects/<project>/meta")
+    def api_set_project_meta(project):
+        try:
+            slug(project)
+        except ValueError:
+            abort(400)
+        payload = request.get_json(silent=True) or {}
+        return index.set_project_meta(
+            project,
+            group_name=payload.get("group_name", ""),
+            display_name=payload.get("display_name", ""),
+            description=payload.get("description", ""),
+        )
 
     @app.get("/api/projects/<project>/files")
     def api_project_files(project):

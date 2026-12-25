@@ -1,0 +1,253 @@
+"""Zero-popup silent background daemon management for macOS and Windows."""
+
+import json
+import os
+from pathlib import Path
+import plistlib
+import signal
+import subprocess
+import sys
+
+
+LAUNCHD_LABEL = "com.sameproject.watch"
+WIN_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+WIN_RUN_NAME = "SameProjectWatch"
+
+
+def cli_script_path():
+    return Path(__file__).resolve().with_name("sameproject.py")
+
+
+def daemon_log_path(state_root):
+    return Path(state_root).expanduser().resolve() / "watch.log"
+
+
+def daemon_pid_path(state_root):
+    return Path(state_root).expanduser().resolve() / "daemon.pid"
+
+
+def mac_plist_path():
+    return Path.home() / "Library/LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
+
+
+def windows_pythonw():
+    exe = Path(sys.executable)
+    candidate = exe.with_name("pythonw.exe")
+    return str(candidate) if candidate.is_file() else str(exe)
+
+
+def daemon_command(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
+    state = Path(state_root).expanduser().resolve()
+    cli = cli_script_path()
+    python_exe = windows_pythonw() if os.name == "nt" else sys.executable
+    return [
+        python_exe, str(cli), "watch", "--all-projects",
+        "--state", str(state),
+        "--poll", str(poll),
+        "--debounce", str(debounce),
+        "--interval", str(interval),
+        "--log-file", str(daemon_log_path(state)),
+    ]
+
+
+def build_mac_plist(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
+    state = Path(state_root).expanduser().resolve()
+    log = str(daemon_log_path(state))
+    return {
+        "Label": LAUNCHD_LABEL,
+        "ProgramArguments": daemon_command(state, poll=poll, debounce=debounce, interval=interval),
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "ProcessType": "Background",
+        "StandardOutPath": log,
+        "StandardErrorPath": log,
+        "WorkingDirectory": str(state),
+    }
+
+
+def _pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        res = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+            capture_output=True, text=True, timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return str(pid) in res.stdout
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _stop_pid_file(pid_file):
+    if not pid_file.is_file():
+        return False
+    try:
+        pid = int(pid_file.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        pid_file.unlink(missing_ok=True)
+        return False
+    stopped = False
+    if _pid_alive(pid):
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True, timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            stopped = True
+        else:
+            try:
+                os.kill(pid, signal.SIGTERM)
+                stopped = True
+            except OSError:
+                pass
+    pid_file.unlink(missing_ok=True)
+    return stopped
+
+
+def install_daemon(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
+    state = Path(state_root).expanduser().resolve()
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    log_file = daemon_log_path(state)
+
+    if sys.platform == "darwin":
+        plist_file = mac_plist_path()
+        plist_file.parent.mkdir(parents=True, exist_ok=True)
+        if plist_file.is_symlink():
+            raise ValueError(f"Refusing to write through symlink: {plist_file}")
+        data = build_mac_plist(state, poll=poll, debounce=debounce, interval=interval)
+        plist_file.write_bytes(plistlib.dumps(data))
+        uid = os.getuid()
+        subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(plist_file)], capture_output=True, check=False)
+        boot = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist_file)], capture_output=True, text=True)
+        if boot.returncode != 0:
+            subprocess.run(["launchctl", "load", "-w", str(plist_file)], capture_output=True, check=True)
+        return {
+            "status": "installed", "platform": "macos", "label": LAUNCHD_LABEL,
+            "plist": str(plist_file), "log_file": str(log_file),
+        }
+
+    if os.name == "nt":
+        import winreg
+
+        cmd = daemon_command(state, poll=poll, debounce=debounce, interval=interval)
+        cmdline = subprocess.list2cmdline(cmd)
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, WIN_RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, WIN_RUN_NAME, 0, winreg.REG_SZ, cmdline)
+        pid_file = daemon_pid_path(state)
+        _stop_pid_file(pid_file)
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        proc = subprocess.Popen(
+            cmd, cwd=str(state), stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags,
+        )
+        pid_file.write_text(str(proc.pid), encoding="utf-8")
+        return {
+            "status": "installed", "platform": "windows", "autostart": f"HKCU\\{WIN_RUN_KEY}\\{WIN_RUN_NAME}",
+            "pid": proc.pid, "executable": cmd[0], "log_file": str(log_file),
+        }
+
+    # Linux fallback: detached background process + systemd user unit file
+    unit_dir = Path.home() / ".config/systemd/user"
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    unit_file = unit_dir / "sameproject-watch.service"
+    cmd_str = " ".join(f'"{part}"' for part in daemon_command(state, poll=poll, debounce=debounce, interval=interval))
+    unit_file.write_text(
+        f"[Unit]\nDescription=SameProject Background Watcher\nAfter=network-online.target\n\n"
+        f"[Service]\nExecStart={cmd_str}\nRestart=always\nRestartSec=5\n\n"
+        f"[Install]\nWantedBy=default.target\n",
+        encoding="utf-8",
+    )
+    return {"status": "installed", "platform": sys.platform, "unit_file": str(unit_file), "log_file": str(log_file)}
+
+
+def uninstall_daemon(state_root):
+    state = Path(state_root).expanduser().resolve()
+    if sys.platform == "darwin":
+        plist_file = mac_plist_path()
+        uid = os.getuid()
+        subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(plist_file)], capture_output=True, check=False)
+        subprocess.run(["launchctl", "unload", "-w", str(plist_file)], capture_output=True, check=False)
+        removed = False
+        if plist_file.exists() and not plist_file.is_symlink():
+            plist_file.unlink()
+            removed = True
+        return {"status": "uninstalled", "platform": "macos", "removed": removed}
+
+    if os.name == "nt":
+        import winreg
+
+        stopped = _stop_pid_file(daemon_pid_path(state))
+        removed = False
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, WIN_RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, WIN_RUN_NAME)
+                removed = True
+        except FileNotFoundError:
+            pass
+        return {"status": "uninstalled", "platform": "windows", "stopped": stopped, "removed": removed}
+
+    unit_file = Path.home() / ".config/systemd/user/sameproject-watch.service"
+    removed = False
+    if unit_file.exists() and not unit_file.is_symlink():
+        unit_file.unlink()
+        removed = True
+    return {"status": "uninstalled", "platform": sys.platform, "removed": removed}
+
+
+def daemon_status(state_root):
+    state = Path(state_root).expanduser().resolve()
+    log_file = daemon_log_path(state)
+    recent_logs = []
+    if log_file.is_file():
+        lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        recent_logs = lines[-10:]
+
+    if sys.platform == "darwin":
+        plist_file = mac_plist_path()
+        res = subprocess.run(["launchctl", "list"], capture_output=True, text=True, check=False)
+        running_line = next((ln for ln in res.stdout.splitlines() if LAUNCHD_LABEL in ln), None)
+        pid = None
+        if running_line:
+            parts = running_line.split()
+            if parts and parts[0].isdigit():
+                pid = int(parts[0])
+        return {
+            "installed": plist_file.is_file(), "running": pid is not None, "pid": pid,
+            "platform": "macos", "plist": str(plist_file), "log_file": str(log_file),
+            "recent_logs": recent_logs,
+        }
+
+    if os.name == "nt":
+        import winreg
+
+        installed = False
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, WIN_RUN_KEY, 0, winreg.KEY_READ) as key:
+                winreg.QueryValueEx(key, WIN_RUN_NAME)
+                installed = True
+        except FileNotFoundError:
+            pass
+        pid_file = daemon_pid_path(state)
+        pid = None
+        if pid_file.is_file():
+            try:
+                candidate = int(pid_file.read_text(encoding="utf-8").strip())
+                if _pid_alive(candidate):
+                    pid = candidate
+            except (OSError, ValueError):
+                pass
+        return {
+            "installed": installed, "running": pid is not None, "pid": pid,
+            "platform": "windows", "log_file": str(log_file), "recent_logs": recent_logs,
+        }
+
+    unit_file = Path.home() / ".config/systemd/user/sameproject-watch.service"
+    return {
+        "installed": unit_file.is_file(), "running": False, "platform": sys.platform,
+        "unit_file": str(unit_file), "log_file": str(log_file), "recent_logs": recent_logs,
+    }
