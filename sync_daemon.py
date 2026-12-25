@@ -52,10 +52,20 @@ def clean_daemon_env(base_env=None):
     return cleaned
 
 
+def mac_app_launcher_path():
+    candidate = Path.home() / "Applications/SameProject.app/Contents/MacOS/SameProject"
+    return candidate if candidate.is_file() else None
+
+
 def daemon_command(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
     state = Path(state_root).expanduser().resolve()
     cli = cli_script_path()
-    python_exe = windows_pythonw() if os.name == "nt" else sys.executable
+    if os.name == "nt":
+        python_exe = windows_pythonw()
+    elif sys.platform == "darwin" and mac_app_launcher_path() is not None:
+        python_exe = str(mac_app_launcher_path())
+    else:
+        python_exe = sys.executable
     return [
         python_exe, "-E", str(cli), "watch", "--all-projects",
         "--state", str(state),
@@ -69,7 +79,7 @@ def daemon_command(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
 def build_mac_plist(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
     state = Path(state_root).expanduser().resolve()
     log = str(daemon_log_path(state))
-    return {
+    plist = {
         "Label": LAUNCHD_LABEL,
         "ProgramArguments": daemon_command(state, poll=poll, debounce=debounce, interval=interval),
         "RunAtLoad": True,
@@ -79,6 +89,9 @@ def build_mac_plist(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
         "StandardErrorPath": log,
         "WorkingDirectory": str(state),
     }
+    if mac_app_launcher_path() is not None:
+        plist["AssociatedBundleIdentifiers"] = LAUNCHD_LABEL
+    return plist
 
 
 def _pid_alive(pid):
