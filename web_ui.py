@@ -1,19 +1,20 @@
 """Self-contained Web Console HTML/CSS/JS and vector brand icon for SameProject (zero external CDN dependencies)."""
 
-ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
-  <defs>
-    <linearGradient id="sp-left" x1="12" y1="14" x2="50" y2="86" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#3B82F6"/>
-    </linearGradient>
-    <linearGradient id="sp-right" x1="50" y1="14" x2="88" y2="86" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#6366F1"/>
-      <stop offset="100%" stop-color="#312E81"/>
-    </linearGradient>
-  </defs>
-  <path d="M46,11 L15,29 C13.1,30.1 12,32.1 12,34.3 V65.7 C12,67.9 13.1,69.9 15,71 L46,89 V66 L30,56.5 V43.5 L46,34 V11 Z" fill="url(#sp-left)"/>
-  <path d="M54,11 L85,29 C86.9,30.1 88,32.1 88,34.3 V65.7 C88,67.9 86.9,69.9 85,71 L54,89 V66 L70,56.5 V43.5 L54,34 V11 Z" fill="url(#sp-right)"/>
-  <polygon points="50,40 59,50 50,60 41,50" fill="#38BDF8"/>
+ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 560" fill="none">
+  <style>
+    .sp-ink { fill: #0F172A; }
+    .sp-accent { fill: #0284C7; }
+    @media (prefers-color-scheme: dark) {
+      .sp-ink { fill: #F8FAFC; }
+      .sp-accent { fill: #22D3EE; }
+    }
+  </style>
+  <g transform="translate(24 24)">
+    <path class="sp-ink" d="M 164 0 H 444 A 68 68 0 0 1 512 68 V 144 A 68 68 0 0 1 444 212 H 270 L 204 167 H 444 A 23 23 0 0 0 467 144 V 68 A 23 23 0 0 0 444 45 H 122 V 154 L 406 320 V 402 L 361 441 V 346 L 77 180 V 74 Z"/>
+    <polygon class="sp-ink" points="0,467 329,467 276,512 0,512"/>
+    <rect class="sp-accent" x="122" y="77" width="312" height="45"/>
+    <path class="sp-accent" d="M 45 95 L 0 134 V 220 L 284 389 H 0 V 434 H 328 V 360 L 45 194 Z"/>
+  </g>
 </svg>
 """
 
@@ -67,6 +68,8 @@ WEB_HTML = r"""<!DOCTYPE html>
     --shadow: 0 2px 6px rgba(15,23,42,.04), 0 14px 36px rgba(15,23,42,.07);
     --shadow-lg: 0 8px 24px rgba(15,23,42,.08), 0 24px 60px rgba(15,23,42,.12);
     --ring: 0 0 0 3px rgba(37, 99, 235, .18);
+    --brand-ink: #0f172a;
+    --brand-accent: #0284c7;
     --radius: 12px;
     --radius-sm: 8px;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -106,6 +109,8 @@ WEB_HTML = r"""<!DOCTYPE html>
     --shadow: 0 2px 8px rgba(0,0,0,.35), 0 16px 40px rgba(0,0,0,.45);
     --shadow-lg: 0 12px 32px rgba(0,0,0,.55), 0 28px 64px rgba(0,0,0,.65);
     --ring: 0 0 0 3px rgba(59, 130, 246, .28);
+    --brand-ink: #f8fafc;
+    --brand-accent: #22d3ee;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
@@ -142,6 +147,8 @@ WEB_HTML = r"""<!DOCTYPE html>
       --shadow: 0 2px 8px rgba(0,0,0,.35), 0 16px 40px rgba(0,0,0,.45);
       --shadow-lg: 0 12px 32px rgba(0,0,0,.55), 0 28px 64px rgba(0,0,0,.65);
       --ring: 0 0 0 3px rgba(59, 130, 246, .28);
+      --brand-ink: #f8fafc;
+      --brand-accent: #22d3ee;
     }
   }
 
@@ -199,7 +206,7 @@ WEB_HTML = r"""<!DOCTYPE html>
     border-radius: 18px; padding: 32px; box-shadow: var(--shadow-lg);
   }
   .login-brand { display: flex; align-items: center; gap: 14px; margin-bottom: 24px; }
-  .login-brand img { width: 46px; height: 46px; border-radius: 12px; flex-shrink: 0; box-shadow: 0 6px 16px rgba(15,23,42,.22); }
+  .login-brand svg.login-brand-logo { width: 44px; height: 44px; flex-shrink: 0; display: block; }
   .login-brand h1 { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -.02em; line-height: 1.2; }
   .login-brand p { margin: 3px 0 0; color: var(--muted); font-size: 13px; }
   .field { margin-bottom: 15px; }
@@ -214,7 +221,7 @@ WEB_HTML = r"""<!DOCTYPE html>
     display: flex; align-items: center; justify-content: space-between; padding: 0 20px; flex-shrink: 0; gap: 14px; z-index: 10;
   }
   .brand { font-weight: 700; font-size: 15.5px; display: flex; align-items: center; gap: 10px; letter-spacing: -.02em; }
-  .brand-logo { width: 28px; height: 28px; display: block; flex-shrink: 0; border-radius: 8px; box-shadow: var(--shadow-sm); }
+  .brand svg.brand-logo { width: 28px; height: 28px; display: block; flex-shrink: 0; }
   .tabs {
     display: flex; gap: 3px; background: var(--surface-2); padding: 4px; border-radius: 10px; border: 1px solid var(--border);
   }
@@ -486,7 +493,7 @@ WEB_HTML = r"""<!DOCTYPE html>
   <button class="sm login-theme theme-toggle" type="button" title="切换浅色/深色/跟随系统"></button>
   <div class="login-card">
     <div class="login-brand">
-      <img src="/favicon.svg" alt="SameProject">
+      <svg class="login-brand-logo" width="44" height="44" viewBox="0 0 560 560" fill="none" aria-label="SameProject"><g transform="translate(24 24)"><path fill="var(--brand-ink)" d="M 164 0 H 444 A 68 68 0 0 1 512 68 V 144 A 68 68 0 0 1 444 212 H 270 L 204 167 H 444 A 23 23 0 0 0 467 144 V 68 A 23 23 0 0 0 444 45 H 122 V 154 L 406 320 V 402 L 361 441 V 346 L 77 180 V 74 Z"/><polygon fill="var(--brand-ink)" points="0,467 329,467 276,512 0,512"/><rect fill="var(--brand-accent)" x="122" y="77" width="312" height="45"/><path fill="var(--brand-accent)" d="M 45 95 L 0 134 V 220 L 284 389 H 0 V 434 H 328 V 360 L 45 194 Z"/></g></svg>
       <div>
         <h1>SameProject</h1>
         <p id="login-subtitle">私有跨设备项目同步与文档控制台</p>
@@ -509,7 +516,7 @@ WEB_HTML = r"""<!DOCTYPE html>
 
 <div id="app-view" class="hidden">
   <header>
-    <div class="brand"><img class="brand-logo" src="/favicon.svg" alt="SameProject"> SameProject</div>
+    <div class="brand"><svg class="brand-logo" width="28" height="28" viewBox="0 0 560 560" fill="none" aria-label="SameProject"><g transform="translate(24 24)"><path fill="var(--brand-ink)" d="M 164 0 H 444 A 68 68 0 0 1 512 68 V 144 A 68 68 0 0 1 444 212 H 270 L 204 167 H 444 A 23 23 0 0 0 467 144 V 68 A 23 23 0 0 0 444 45 H 122 V 154 L 406 320 V 402 L 361 441 V 346 L 77 180 V 74 Z"/><polygon fill="var(--brand-ink)" points="0,467 329,467 276,512 0,512"/><rect fill="var(--brand-accent)" x="122" y="77" width="312" height="45"/><path fill="var(--brand-accent)" d="M 45 95 L 0 134 V 220 L 284 389 H 0 V 434 H 328 V 360 L 45 194 Z"/></g></svg> SameProject</div>
     <div class="tabs">
       <button class="tab active" data-tab="files" id="tab-btn-files">文件与阅读</button>
       <button class="tab" data-tab="history" id="tab-btn-history">历史快照</button>

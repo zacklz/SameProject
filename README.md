@@ -1,6 +1,10 @@
 <div align="center">
 
-<img src="docs/assets/sameproject-icon.svg" width="68" height="68" alt="SameProject">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/sameproject-icon-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/sameproject-icon-light.svg">
+  <img src="docs/assets/sameproject-icon.svg" width="72" height="72" alt="SameProject">
+</picture>
 
 # SameProject
 

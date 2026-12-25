@@ -1,15 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none">
-  <defs>
-    <linearGradient id="sp-left" x1="12" y1="14" x2="50" y2="86" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#3B82F6"/>
-    </linearGradient>
-    <linearGradient id="sp-right" x1="50" y1="14" x2="88" y2="86" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#6366F1"/>
-      <stop offset="100%" stop-color="#312E81"/>
-    </linearGradient>
-  </defs>
-  <path d="M46,11 L15,29 C13.1,30.1 12,32.1 12,34.3 V65.7 C12,67.9 13.1,69.9 15,71 L46,89 V66 L30,56.5 V43.5 L46,34 V11 Z" fill="url(#sp-left)"/>
-  <path d="M54,11 L85,29 C86.9,30.1 88,32.1 88,34.3 V65.7 C88,67.9 86.9,69.9 85,71 L54,89 V66 L70,56.5 V43.5 L54,34 V11 Z" fill="url(#sp-right)"/>
-  <polygon points="50,40 59,50 50,60 41,50" fill="#38BDF8"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 560" fill="none">
+  <style>
+    .sp-ink { fill: #0F172A; }
+    .sp-accent { fill: #0284C7; }
+    @media (prefers-color-scheme: dark) {
+      .sp-ink { fill: #F8FAFC; }
+      .sp-accent { fill: #22D3EE; }
+    }
+  </style>
+  <g transform="translate(24 24)">
+    <!-- Primary folded S+P architectural ribbon -->
+    <path class="sp-ink" d="M 164 0 H 444 A 68 68 0 0 1 512 68 V 144 A 68 68 0 0 1 444 212 H 270 L 204 167 H 444 A 23 23 0 0 0 467 144 V 68 A 23 23 0 0 0 444 45 H 122 V 154 L 406 320 V 402 L 361 441 V 346 L 77 180 V 74 Z"/>
+    <!-- Bottom parallel base bar -->
+    <polygon class="sp-ink" points="0,467 329,467 276,512 0,512"/>
+    <!-- Inner P-bowl Arctic Cyan accent bar -->
+    <rect class="sp-accent" x="122" y="77" width="312" height="45"/>
+    <!-- Parallel S companion Arctic Cyan ribbon -->
+    <path class="sp-accent" d="M 45 95 L 0 134 V 220 L 284 389 H 0 V 434 H 328 V 360 L 45 194 Z"/>
+  </g>
 </svg>
