@@ -5,8 +5,7 @@ import subprocess
 from time import monotonic, sleep
 
 from sync_transport import RemoteUnavailable
-from sync_workspace import WorkspaceBusy, read_workspace
-from sync_merge import checksum
+from sync_workspace import WorkspaceBusy
 
 
 def watch(client, *, poll=0.5, debounce=1.0, interval=60, report=print, stop=None):
@@ -35,12 +34,9 @@ def watch(client, *, poll=0.5, debounce=1.0, interval=60, report=print, stop=Non
         report(result)
         return result
 
-    def fingerprint():
-        return {path: checksum(data) for path, data in read_workspace(client.workspace, client.paths).items()}
-
     def sample():
         try:
-            return fingerprint()
+            return client.stat_signature()
         except WorkspaceBusy:
             return None
 

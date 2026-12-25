@@ -122,7 +122,19 @@ def main():
         assert continuous("sync", "sender")["queued"] == 0
         continuous("sync", "receiver")
         assert (already_exists / live_path).read_text(encoding="utf-8") == "Final offline goal\nStatus\nRemote next\n"
-        print("Verified continuous-sync history, ordered offline replay, and three-way merge after recreation.")
+
+        # Verify v2.1 one-command join and remote project listing
+        joined_dir = args.directory / "joined-all"
+        joined = continuous("join", "joiner", "--workspace", joined_dir, "--server", args.server)
+        assert joined["status"] == "synced"
+        assert (joined_dir / live_path).read_text(encoding="utf-8") == "Final offline goal\nStatus\nRemote next\n"
+        listed_res = subprocess.run(
+            [sys.executable, str(CLI), "projects", "--server", args.server],
+            timeout=30, capture_output=True, encoding="utf-8",
+        )
+        assert listed_res.returncode == 0, listed_res.stderr
+        assert any(p["project_id"] == "continuous-smoke" for p in json.loads(listed_res.stdout)["projects"])
+        print("Verified continuous-sync history, blob dedup, join, ordered offline replay, and three-way merge.")
 
 
 if __name__ == "__main__":

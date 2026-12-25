@@ -1,0 +1,259 @@
+import os
+from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
+from threading import Thread
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+from wsgiref.simple_server import WSGIRequestHandler, make_server
+
+from handoff import file_digest, update_manifest
+from sync_client import SyncClient, join, list_registered, register, remote_projects
+from sync_transport import pack_bundle
+from sync_workspace import MAX_APPLIED_BACKUPS, journal_path, prepare, recover
+from workspace_merge import MergeConflict
+
+from test_sync_index import SERVER_AVAILABLE
+
+
+class QuietRequestHandler(WSGIRequestHandler):
+    def log_message(self, *_):
+        pass
+
+
+@unittest.skipUnless(SERVER_AVAILABLE, "server dependencies")
+class ContinuousSyncV21Test(unittest.TestCase):
+    def setUp(self):
+        from sync_server import create_app
+
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.token = "t" * 32
+        auth = patch.dict(os.environ, {"SAMEPROJECT_TOKEN": self.token})
+        auth.start()
+        self.addCleanup(auth.stop)
+        self.app = create_app(self.root / "service", self.token)
+        server = make_server("127.0.0.1", 0, self.app, handler_class=QuietRequestHandler)
+        self.addCleanup(server.server_close)
+        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}"
+
+    def args(self, project, state, workspace, **extra):
+        defaults = {
+            "project": project, "state": state, "workspace": workspace, "file": [],
+            "dir": [], "all": False, "ignore": [], "server": self.url, "allow_http": False,
+        }
+        defaults.update(extra)
+        return SimpleNamespace(**defaults)
+
+    def test_directory_mode_auto_discovers_new_files_honors_ignore_and_join(self):
+        ws_a = self.root / "mac-project"
+        ws_a.mkdir()
+        (ws_a / "notes").mkdir()
+        (ws_a / "images").mkdir()
+        (ws_a / "node_modules/pkg").mkdir(parents=True)
+        (ws_a / ".workbuddy-ai").mkdir()
+        (ws_a / "notes/plan.md").write_text("# Plan\n\nStep 1\n", encoding="utf-8")
+        (ws_a / "images/mock.png").write_bytes(b"\x89PNG\r\n\x1a\nFAKEPNG1")
+        (ws_a / ".DS_Store").write_bytes(b"mac-junk")
+        (ws_a / "Thumbs.db").write_bytes(b"win-junk")
+        (ws_a / "cache.tmp").write_text("ignored-by-file", encoding="utf-8")
+        (ws_a / "node_modules/pkg/index.js").write_text("ignored-dir", encoding="utf-8")
+        (ws_a / ".workbuddy-ai/state.json").write_text("{}", encoding="utf-8")
+        (ws_a / "local.sqlite").write_bytes(b"SQLite format 3\x00")
+        (ws_a / ".sameprojectignore").write_text("# ignore temps\n*.tmp\nbuild/\n", encoding="utf-8")
+        (ws_a / "build").mkdir()
+        (ws_a / "build/out.txt").write_text("ignored-build", encoding="utf-8")
+
+        st_a = self.root / "state-a"
+        a_args = self.args("media-proj", st_a, ws_a, all=True)
+        reg = register(a_args)
+        self.assertEqual(reg["mode"], "dirs")
+        client_a = SyncClient(a_args)
+        synced = client_a.sync()
+        self.assertEqual(synced["status"], "synced")
+
+        # Remote project listing reports our project and exact 2 eligible files.
+        listed = remote_projects(SimpleNamespace(server=self.url, allow_http=False))
+        self.assertEqual([p["project_id"] for p in listed["projects"]], ["media-proj"])
+        self.assertEqual(listed["projects"][0]["file_count"], 2)
+
+        # Device B joins in one step without specifying any --file arguments!
+        ws_b = self.root / "pc-project"
+        st_b = self.root / "state-b"
+        b_args = self.args("media-proj", st_b, ws_b)
+        joined = join(b_args)
+        self.assertEqual(joined["status"], "synced")
+        self.assertEqual((ws_b / "notes/plan.md").read_text(encoding="utf-8"), "# Plan\n\nStep 1\n")
+        self.assertEqual((ws_b / "images/mock.png").read_bytes(), b"\x89PNG\r\n\x1a\nFAKEPNG1")
+        self.assertFalse((ws_b / ".DS_Store").exists())
+        self.assertFalse((ws_b / "Thumbs.db").exists())
+        self.assertFalse((ws_b / "cache.tmp").exists())
+        self.assertFalse((ws_b / "build/out.txt").exists())
+        self.assertFalse((ws_b / "local.sqlite").exists())
+        self.assertFalse((ws_b / "node_modules").exists())
+
+        # Device A adds a brand-new image and Markdown file -> Device B receives both automatically!
+        (ws_a / "images/mock-v2.png").write_bytes(b"\x89PNG\r\n\x1a\nFAKEPNG2")
+        (ws_a / "notes/retro.md").write_text("Retrospective\n", encoding="utf-8")
+        client_a.sync()
+
+        client_b = SyncClient(b_args)
+        client_b.sync()
+        self.assertEqual((ws_b / "images/mock-v2.png").read_bytes(), b"\x89PNG\r\n\x1a\nFAKEPNG2")
+        self.assertEqual((ws_b / "notes/retro.md").read_text(encoding="utf-8"), "Retrospective\n")
+
+        # Local list reports registered project metadata.
+        local_list = list_registered(SimpleNamespace(state=st_b))
+        self.assertEqual(len(local_list["projects"]), 1)
+        self.assertEqual(local_list["projects"][0]["project"], "media-proj")
+        self.assertEqual(local_list["projects"][0]["mode"], "dirs")
+
+    def test_incremental_blob_upload_and_download_transfer_only_changed_file(self):
+        ws_a = self.root / "inc-a"
+        ws_a.mkdir()
+        for idx in range(10):
+            (ws_a / f"img_{idx:02d}.png").write_bytes(b"\x89PNG" + bytes([idx]) * 4096)
+        (ws_a / "doc.md").write_text("Line A\nLine B\n", encoding="utf-8")
+
+        st_a = self.root / "inc-state-a"
+        a_args = self.args("inc-proj", st_a, ws_a, all=True)
+        register(a_args)
+        client_a = SyncClient(a_args)
+        client_a.sync()
+
+        ws_b = self.root / "inc-b"
+        st_b = self.root / "inc-state-b"
+        b_args = self.args("inc-proj", st_b, ws_b)
+        join(b_args)
+        client_b = SyncClient(b_args)
+
+        # Edit ONLY doc.md on Device A -> verify ONLY 1 blob uploaded and ONLY 1 blob downloaded!
+        uploaded = []
+        downloaded = []
+        orig_upload = client_a.remote.upload_blob
+        orig_download = client_b.remote.download_blob
+
+        def track_upload(digest, path):
+            uploaded.append(digest)
+            return orig_upload(digest, path)
+
+        def track_download(digest, target):
+            downloaded.append(digest)
+            return orig_download(digest, target)
+
+        (ws_a / "doc.md").write_text("Line A\nLine B\nLine C\n", encoding="utf-8")
+        with patch.object(client_a.remote, "upload_blob", side_effect=track_upload):
+            client_a.sync()
+        self.assertEqual(len(uploaded), 1)
+
+        with patch.object(client_b.remote, "download_blob", side_effect=track_download):
+            client_b.sync()
+        self.assertEqual(len(downloaded), 1)
+        self.assertEqual((ws_b / "doc.md").read_text(encoding="utf-8"), "Line A\nLine B\nLine C\n")
+
+    def test_backward_compat_between_legacy_zip_and_v21_blobs(self):
+        # 1. Upload an initial commit using the legacy v2.0 /updates/<req> ZIP endpoint directly.
+        src = self.root / "legacy.md"
+        src.write_bytes(b"Legacy v2.0 zip baseline\n")
+        entries = [(PurePosixPath("notes/legacy.md"), src, file_digest(src))]
+        manifest = update_manifest("compat-proj", uuid4().hex, None, uuid4().hex, entries)
+        zip_path = self.root / "legacy.zip"
+        pack_bundle(zip_path, manifest, entries)
+        test_client = self.app.test_client()
+        put_res = test_client.put(
+            f"/v2/projects/compat-proj/updates/{manifest['request_id']}",
+            data=zip_path.read_bytes(),
+            headers={"Authorization": f"Bearer {self.token}"},
+            content_type="application/zip",
+        )
+        self.assertEqual(put_res.status_code, 201)
+
+        # 2. v2.1 client joins & pulls legacy ZIP commit seamlessly, then publishes a v2.1 blob commit!
+        ws = self.root / "compat-ws"
+        st = self.root / "compat-st"
+        c_args = self.args("compat-proj", st, ws)
+        join(c_args)
+        self.assertEqual((ws / "notes/legacy.md").read_bytes(), b"Legacy v2.0 zip baseline\n")
+
+        (ws / "notes/legacy.md").write_bytes(b"Upgraded via v2.1 blob commit\n")
+        client = SyncClient(c_args)
+        result = client.sync()
+        new_head = result["head"]
+
+        # 3. Legacy v2.0 /versions/<version> ZIP endpoint can still download the v2.1 blob commit!
+        with client.remote.snapshot({"version": new_head, "manifest_sha256": client.remote.head()["manifest_sha256"]}) as files:
+            downloaded = {rel: p.read_bytes() for rel, p in files}
+        self.assertEqual(downloaded, {PurePosixPath("notes/legacy.md"): b"Upgraded via v2.1 blob commit\n"})
+
+    def test_cross_project_blob_isolation(self):
+        ws = self.root / "iso-a"
+        ws.mkdir()
+        (ws / "secret.md").write_text("Project A only\n", encoding="utf-8")
+        digest = file_digest(ws / "secret.md")
+        st = self.root / "iso-st"
+        a_args = self.args("proj-a", st, ws, all=True)
+        register(a_args)
+        SyncClient(a_args).sync()
+
+        tc = self.app.test_client()
+        headers = {"Authorization": f"Bearer {self.token}"}
+        with tc.get(f"/v2/projects/proj-a/blobs/{digest}", headers=headers) as resp:
+            self.assertEqual(resp.status_code, 200)
+        with tc.get(f"/v2/projects/proj-b/blobs/{digest}", headers=headers) as resp:
+            self.assertEqual(resp.status_code, 404)
+
+    def test_client_falls_back_to_legacy_zip_against_v20_server(self):
+        ws = self.root / "fallback-ws"
+        ws.mkdir()
+        (ws / "note.md").write_text("Fallback test\n", encoding="utf-8")
+        st = self.root / "fallback-st"
+        c_args = self.args("fallback-proj", st, ws, all=True)
+        register(c_args)
+        client = SyncClient(c_args)
+        with patch.object(client.remote, "missing_blobs", return_value=None), \
+                patch.object(client.remote, "manifest", return_value=None):
+            result = client.sync()
+        self.assertEqual(result["status"], "synced")
+        self.assertIsNotNone(result["head"])
+        # Confirm a legacy ZIP was actually written on the server.
+        zip_file = self.root / "service/sync/fallback-proj" / f"{result['head']}.zip"
+        self.assertTrue(zip_file.is_file())
+
+    def test_conflicts_live_in_state_dir_and_applied_backups_are_pruned(self):
+        ws_a = self.root / "clean-a"
+        ws_b = self.root / "clean-b"
+        ws_a.mkdir()
+        (ws_a / "note.md").write_text("v0\n", encoding="utf-8")
+        st_a = self.root / "clean-st-a"
+        st_b = self.root / "clean-st-b"
+        a_args = self.args("clean-proj", st_a, ws_a, all=True)
+        register(a_args)
+        client_a = SyncClient(a_args)
+        client_a.sync()
+        b_args = self.args("clean-proj", st_b, ws_b)
+        join(b_args)
+        client_b = SyncClient(b_args)
+
+        # Trigger MAX_APPLIED_BACKUPS + 3 in-place updates on Device B -> old .applied-* dirs are pruned!
+        for idx in range(1, MAX_APPLIED_BACKUPS + 4):
+            (ws_a / "note.md").write_text(f"v{idx}\n", encoding="utf-8")
+            client_a.sync()
+            client_b.sync()
+        applied_dirs = list(self.root.glob(".clean-b.sameproject-merge.applied-*"))
+        self.assertEqual(len(applied_dirs), MAX_APPLIED_BACKUPS)
+
+        # Trigger a conflict -> conflict report is stored inside st_b/projects/clean-proj/conflicts, NOT self.root!
+        (ws_a / "note.md").write_text("conflict-a\n", encoding="utf-8")
+        (ws_b / "note.md").write_text("conflict-b\n", encoding="utf-8")
+        client_a.sync()
+        with self.assertRaises(MergeConflict) as blocked:
+            client_b.sync()
+        conflict_dir = Path(blocked.exception.report["conflict_directory"])
+        self.assertTrue(conflict_dir.is_relative_to(st_b / "projects/clean-proj/conflicts"))
+        self.assertEqual(list(self.root.glob(".clean-b.sameproject-sync-conflicts-*")), [])

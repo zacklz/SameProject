@@ -9,7 +9,7 @@ import sys
 
 import handoff
 import sync_transport
-from sync_client import SyncClient, register
+from sync_client import SyncClient, join, list_registered, register, remote_projects
 from sync_watcher import run_agent, watch
 from workspace_merge import MergeConflict, merge
 
@@ -86,6 +86,7 @@ def main():
 
     for name, description in (
         ("register", "Bind a project ID to a local sync workspace"),
+        ("join", "Bind and pull an existing remote project in one step"),
         ("sync", "Run one continuous-sync cycle"),
         ("watch", "Watch the registered workspace for changes"),
         ("status", "Read local sync status"),
@@ -95,12 +96,15 @@ def main():
         action = commands.add_parser(name, help=description)
         action.add_argument("--project", required=True)
         action.add_argument("--state", type=Path, default=Path.home() / ".sameproject")
-        if name == "register":
+        if name in {"register", "join"}:
             action.add_argument("--workspace", type=Path, required=True)
-            action.add_argument("--file", action="append", required=True)
+            action.add_argument("--file", action="append", default=[])
+            action.add_argument("--dir", action="append", default=[])
+            action.add_argument("--all", action="store_true", help="Track all eligible files in the workspace")
+            action.add_argument("--ignore", action="append", default=[], help="Glob pattern to exclude in directory mode")
             action.add_argument("--server")
             action.add_argument("--allow-http", action="store_true")
-            action.set_defaults(action=register)
+            action.set_defaults(action=register if name == "register" else join)
         elif name == "watch":
             action.add_argument("--poll", type=float, default=0.5)
             action.add_argument("--debounce", type=float, default=1.0)
@@ -121,6 +125,15 @@ def main():
             ))
         else:
             action.set_defaults(action=lambda args: SyncClient(args).sync())
+
+    list_parser = commands.add_parser("list", help="List locally registered sync projects")
+    list_parser.add_argument("--state", type=Path, default=Path.home() / ".sameproject")
+    list_parser.set_defaults(action=list_registered)
+
+    projects_parser = commands.add_parser("projects", help="List projects available on the sync server")
+    projects_parser.add_argument("--server")
+    projects_parser.add_argument("--allow-http", action="store_true")
+    projects_parser.set_defaults(action=remote_projects)
 
     args = parser.parse_args()
     if args.command == "open" and args.dry_run and not args.merge:

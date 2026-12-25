@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -12,6 +13,10 @@ from sync_merge import checksum, record_sync_conflicts
 from sync_transport import MAX_BYTES
 from workspace_fs import entry_stat, link_into_workspace, open_regular_file, rename_new, replace_preserving, sync_directory
 from workspace_merge import checked_copy, destination_entry, finish_transaction, workspace_identity
+
+
+MAX_APPLIED_BACKUPS = 5
+MAX_WORKSPACE_BYTES = 512 * 1024 * 1024
 
 
 class WorkspaceBusy(OSError):
@@ -38,16 +43,16 @@ def read_file(path, limit=MAX_BYTES):
     return result
 
 
-def read_workspace(root, paths):
+def read_workspace(root, paths, *, total_limit=MAX_WORKSPACE_BYTES):
     result = {}
-    remaining = MAX_BYTES
+    remaining = total_limit
     for path in sorted(paths):
         target, info = destination_entry(root, path)
         if info is None:
             continue
         if target != root / path or not stat.S_ISREG(info.st_mode):
             raise ValueError(f"Workspace path is not a regular file: {path}")
-        content = read_file(target, remaining)
+        content = read_file(target, min(MAX_BYTES, remaining))
         remaining -= len(content)
         result[path] = content
     return result
@@ -89,13 +94,29 @@ def prepare(root, binding, project, previous, desired, baseline, head):
         sync_directory(journal.parent)
 
 
+def prune_applied_backups(journal, *, keep=MAX_APPLIED_BACKUPS):
+    prefix = f"{journal.name}.applied-"
+    backups = []
+    for entry in journal.parent.iterdir():
+        if not entry.name.startswith(prefix):
+            continue
+        info = entry_stat(entry)
+        if info is not None and stat.S_ISDIR(info.st_mode):
+            backups.append((info.st_mtime_ns, entry.name, entry))
+    backups.sort(reverse=True)
+    for _, _, obsolete in backups[keep:]:
+        shutil.rmtree(obsolete, ignore_errors=True)
+
+
 def retire(journal, keep_preimages):
     if keep_preimages:
         # An editor can still hold an open descriptor to a displaced file.
-        # Retain that inode after completion so later writes also remain recoverable.
+        # Retain that inode after completion so later writes also remain recoverable,
+        # while capping historical preimage directories to prevent unbounded growth.
         saved = journal.with_name(f"{journal.name}.applied-{uuid4().hex}")
         rename_new(journal, saved)
         sync_directory(journal.parent)
+        prune_applied_backups(journal)
         return
     with TemporaryDirectory(prefix=".sync-complete-", dir=journal.parent) as temporary:
         rename_new(journal, Path(temporary) / "journal")

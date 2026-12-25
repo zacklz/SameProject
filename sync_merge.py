@@ -95,13 +95,17 @@ def merge_trees(base, local, remote):
     return result, conflicts
 
 
-def record_sync_conflicts(workspace, project, conflicts, base, local, remote, *, journal=None, head=None):
+def record_sync_conflicts(
+    workspace, project, conflicts, base, local, remote, *, journal=None, head=None, conflict_root=None
+):
     report = {"project": project, "workspace": str(workspace), "status": "conflict", "conflicts": []}
     if head is not None:
         report["remote_head"] = head
     if journal is not None:
         report["journal"] = str(journal)
-    with TemporaryDirectory(prefix=".sync-conflicts-", dir=workspace.parent) as temporary:
+    parent = conflict_root if conflict_root is not None else workspace.parent
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".sync-conflicts-", dir=parent) as temporary:
         stage = Path(temporary)
         for index, (path, reason) in enumerate(sorted(conflicts.items()), 1):
             item = {"path": path.as_posix(), "reason": reason}
@@ -127,7 +131,10 @@ def record_sync_conflicts(workspace, project, conflicts, base, local, remote, *,
                                  for label, tree in (("base", base), ("local", local), ("remote", remote))) + "\n"
             with target.open("w", encoding="utf-8", newline="") as output:
                 output.write(text)
-        output = workspace.with_name(f".{workspace.name}.sameproject-{stage.name.lstrip('.')}")
+        if conflict_root is not None:
+            output = parent / f"conflict-{stage.name.lstrip('.')}"
+        else:
+            output = workspace.with_name(f".{workspace.name}.sameproject-{stage.name.lstrip('.')}")
         report["conflict_directory"] = str(output)
         (stage / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         rename_new(stage, output)

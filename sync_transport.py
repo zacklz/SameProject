@@ -144,16 +144,40 @@ def request_handoff(args, version, body=None, size=None):
         raise ValueError(f"Could not reach the sync server: {error.reason}") from error
 
 
-def request_project(args, api, endpoint, body=None, size=None):
-    origin = server_origin(args.server, args.allow_http)
-    url = f"{origin}/v{api}/projects/{slug(args.project)}/{endpoint}"
+def request_url(server, allow_http, path, *, method="GET", body=None, size=None, content_type=None):
+    origin = server_origin(server, allow_http)
+    url = f"{origin}{path}"
     headers = {"Authorization": f"Bearer {access_token()}"}
-    method = "GET"
     if body is not None:
-        method = "PUT"
-        headers.update({"Content-Type": "application/zip", "Content-Length": str(size)})
+        headers["Content-Type"] = content_type or "application/zip"
+        headers["Content-Length"] = str(size if size is not None else len(body))
     request = Request(url, data=body, headers=headers, method=method)
     return build_opener(NoRedirect()).open(request, timeout=60)
+
+
+def request_project(args, api, endpoint, body=None, size=None, *, method=None, content_type=None):
+    resolved_method = method or ("PUT" if body is not None else "GET")
+    return request_url(
+        args.server, args.allow_http, f"/v{api}/projects/{slug(args.project)}/{endpoint}",
+        method=resolved_method, body=body, size=size, content_type=content_type,
+    )
+
+
+def list_remote_projects(server, allow_http=False):
+    try:
+        with request_url(server, allow_http, "/v2/projects") as response:
+            raw = response.read(MAX_MANIFEST_BYTES + 1)
+            if len(raw) > MAX_MANIFEST_BYTES:
+                raise ValueError("The sync server returned an oversized project list.")
+            payload = json.loads(raw)
+    except HTTPError as error:
+        with error:
+            raise ValueError(f"Sync server returned HTTP {error.code}.") from error
+    except (URLError, TimeoutError, ConnectionError) as error:
+        raise RemoteUnavailable("Could not reach the sync server.") from error
+    if not isinstance(payload, dict) or not isinstance(payload.get("projects"), list):
+        raise ValueError("The sync server returned an invalid project list.")
+    return payload["projects"]
 
 def push(args, version=None):
     manifest, files = load_snapshot(args.store, args.project, version)
@@ -198,12 +222,17 @@ class SyncRemote:
         self.args = args
 
     @contextmanager
-    def request(self, endpoint, body=None, size=None):
+    def request(self, endpoint, body=None, size=None, *, method=None, content_type=None, allow_404=False):
         try:
-            with request_project(self.args, 2, endpoint, body, size) as response:
+            with request_project(
+                self.args, 2, endpoint, body, size, method=method, content_type=content_type
+            ) as response:
                 yield response
         except HTTPError as error:
             with error:
+                if allow_404 and error.code in {404, 405}:
+                    yield None
+                    return
                 if error.code == 409 and error.headers.get_content_type() == "application/json":
                     reason = self.read_json(error).get("error")
                     if reason == "head_advanced":
@@ -215,9 +244,9 @@ class SyncRemote:
             raise RemoteUnavailable("Could not reach the sync server.") from error
 
     @staticmethod
-    def read_json(response):
-        raw = response.read(4097)
-        if len(raw) > 4096:
+    def read_json(response, *, limit=4096):
+        raw = response.read(limit + 1)
+        if len(raw) > limit:
             raise ValueError("The sync server returned an oversized receipt.")
         value = json.loads(raw)
         if not isinstance(value, dict):
@@ -234,6 +263,51 @@ class SyncRemote:
                 raise ValueError("The sync server returned an invalid project head.")
             check_version(head.get("version"))
         return head
+
+    def manifest(self, head):
+        version = check_version(head["version"])
+        with self.request(f"manifests/{version}", allow_404=True) as response:
+            if response is None:
+                return None
+            manifest = self.read_json(response, limit=MAX_MANIFEST_BYTES)
+        files = validate_manifest(manifest, self.args.project, version, format=2)
+        if manifest_hash(manifest) != head["manifest_sha256"]:
+            raise ValueError("The sync server head does not match its manifest.")
+        return manifest, files
+
+    def missing_blobs(self, hashes):
+        body = json.dumps({"hashes": sorted(set(hashes))}, separators=(",", ":")).encode("utf-8")
+        with self.request("blobs/missing", body, len(body), method="POST",
+                          content_type="application/json", allow_404=True) as response:
+            if response is None:
+                return None
+            result = self.read_json(response, limit=MAX_MANIFEST_BYTES)
+        missing = result.get("missing")
+        if not isinstance(missing, list):
+            raise ValueError("The sync server returned an invalid blob check response.")
+        return missing
+
+    def upload_blob(self, digest, path):
+        with path.open("rb") as body:
+            with self.request(f"blobs/{digest}", body, path.stat().st_size,
+                              method="PUT", content_type="application/octet-stream") as response:
+                receipt = self.read_json(response)
+        if receipt.get("sha256") != digest:
+            raise ValueError("The sync server did not confirm the uploaded blob.")
+
+    def download_blob(self, digest, target):
+        with self.request(f"blobs/{digest}", allow_404=True) as response:
+            if response is None:
+                return False
+            if response.headers.get_content_type() != "application/octet-stream":
+                raise ValueError("The sync server returned an invalid blob content type.")
+            with target.open("xb") as output:
+                copy_limited(response, output)
+                output.flush()
+                os.fsync(output.fileno())
+        if file_digest(target) != digest:
+            raise ValueError(f"Downloaded blob failed SHA-256 verification: {digest}")
+        return True
 
     @contextmanager
     def snapshot(self, head):
@@ -253,8 +327,12 @@ class SyncRemote:
 
     def publish(self, archive, manifest):
         request_id = id_string(manifest["request_id"])
+        is_json = archive.suffix == ".json"
+        endpoint = f"commits/{request_id}" if is_json else f"updates/{request_id}"
+        content_type = "application/json" if is_json else "application/zip"
         with archive.open("rb") as body:
-            with self.request(f"updates/{request_id}", body, archive.stat().st_size) as response:
+            with self.request(endpoint, body, archive.stat().st_size,
+                              method="PUT", content_type=content_type) as response:
                 receipt = self.read_json(response)
         keys = ("project_id", "version", "request_id", "base_version")
         expected = {key: manifest[key] for key in keys}
