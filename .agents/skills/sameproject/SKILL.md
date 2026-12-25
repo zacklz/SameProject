@@ -9,11 +9,17 @@ Use `python3 ~/.local/share/sameproject/sameproject.py` as the client, or use th
 
 For a shared server, use its URL from `SAMEPROJECT_SERVER` as `--server "$SAMEPROJECT_SERVER"`, or use the service URL the user provided. The client authenticates via `SAMEPROJECT_TOKEN` in the process environment or stored per-device credentials created by `login --server URL`. Ask the user to sign in or configure a missing token in that environment. Never display or ask for credentials in chat.
 
+## One-command multi-harness setup (this machine)
+
+All AI harnesses on the same computer share one `~/.sameproject/` state directory, credentials, workspaces, and background sync daemon.
+- Read `LOCAL_STATE.md` next to this `SKILL.md` first — it lists every project already bound on this machine, its local path, and handoff notes so you do not need to ask the user again.
+- Run `python3 ~/.local/share/sameproject/sameproject.py harness sync` ONCE in any harness to automatically install/update this skill and `LOCAL_STATE.md` across **all installed AI harnesses on this machine** (Antigravity, Claude Code, Codex, Cursor, WorkBuddy, CodeBuddy, Gemini CLI, Windsurf, ZCode, etc.). Use `harness status` to inspect coverage.
+
 ## Continuous sync
 
 Use the existing project ID and workspace binding:
-- **Full directory mode**: `register --project PROJECT --workspace WORKSPACE --all --server URL` (or `--dir SUBDIR` / explicit `--file`), and join from another device in one step with `join --project PROJECT --workspace WORKSPACE --server URL`.
-- **OneDrive / cloud-drive companion mode**: when a folder is already synced by OneDrive or iCloud, NEVER bind it in full mode; use `--companion` (`register --project PROJECT --workspace ONEDRIVE_DIR --companion --server URL` / `join --project PROJECT --workspace ONEDRIVE_DIR --companion --server URL`). SameProject keeps the OneDrive folder strictly read-only and syncs only `HANDOFF.md`, lightweight notes, and auto-refreshed `WORKSPACE_INDEX.md` in an isolated `~/.sameproject/companions/PROJECT/` workspace.
+- **Full directory mode (recommended default, including folders also synced by OneDrive)**: `register --project PROJECT --workspace WORKSPACE --all --server URL` (or `--dir SUBDIR` / explicit `--file`), and join from another device in one step with `join --project PROJECT --workspace WORKSPACE --server URL`. Supports streaming large files up to 1 GiB/file and 20 GiB/project.
+- **Optional lightweight companion mode (`--companion`)**: only when the user explicitly wants metadata-only sync without uploading files to the server; keeps the source folder read-only and syncs only `HANDOFF.md` and `WORKSPACE_INDEX.md` in `~/.sameproject/companions/PROJECT/`.
 - **Silent zero-popup background daemon**: start a single background watcher for all bound projects without touching Windows startup registry via `daemon start` (stop with `daemon stop`, inspect with `daemon status`). Use `daemon install` (or `daemon restart`) only when the user wants OS boot autostart (on Windows, add `--no-autostart` to avoid triggering PC security software alerts). Foreground multi-project watch is also available via `watch --all-projects`.
 - **Inspection & safety**: use `list` for local bindings, `projects --server URL` for remote projects, `history` / `restore` for immutable snapshots, and `trash` for locally deleted files (30-day retention).
 - **Handoff & resume**: before leaving a device or AI tool, update the project's handoff note (`HANDOFF.md` or `notes/progress.md`) and run `sync --project PROJECT`. Before resuming, run `sync --project PROJECT` and read the handoff note (and `WORKSPACE_INDEX.md` if companion mode) so you can summarize prior conclusions and next steps immediately. Use `status` to inspect pending requests, head, or conflicts. Resolve a conflict with the user's reviewed file contents and the report's exact remote head.

@@ -20,6 +20,7 @@ from handoff import (
     canonical_manifest, check_version, check_workspace_paths, file_digest, id_string, relative_path, slug,
     update_manifest, validate_manifest,
 )
+from sync_harness import refresh_harness_state_if_installed
 from sync_merge import checksum, merge_trees, record_sync_conflicts
 from sync_transport import (
     MAX_BLOB_BYTES, MAX_BYTES, MAX_FILES, HeadAdvanced, RemoteUnavailable, SyncRemote, list_remote_projects,
@@ -321,6 +322,7 @@ def register(args):
             )
             sync_write(handoff_file, starter.encode("utf-8"))
         sync_directory(workstation)
+    refresh_harness_state_if_installed(state_root)
     return {
         "status": "registered", "project": project, "workspace": str(workstation), "mode": mode,
         "companion": companion, "companion_source": str(companion_source) if companion_source is not None else None,
@@ -334,7 +336,9 @@ def join(args):
         args.all = True
     args._joining = True
     register(args)
-    return SyncClient(args).sync()
+    result = SyncClient(args).sync()
+    refresh_harness_state_if_installed(args.state)
+    return result
 
 
 def list_registered(args):

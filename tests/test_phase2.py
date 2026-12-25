@@ -433,8 +433,78 @@ class Phase2IntegrationTest(unittest.TestCase):
             "h5-preview-frame",
             "WEB_HTML_MAX",
             'sandbox="allow-scripts allow-forms allow-popups"',
+            "harness sync",
         ):
             self.assertIn(marker, html)
+
+    def test_harness_sync_distributes_skill_and_local_state_to_detected_harnesses(self):
+        from sync_harness import (
+            LOCAL_STATE_FILENAME, harness_status, refresh_harness_state_if_installed,
+            sync_harnesses, uninstall_harnesses,
+        )
+
+        fake_home = self.root / "fake-home"
+        fake_state = fake_home / ".sameproject"
+        ws = self.root / "demo-ws"
+        ws.mkdir()
+        (ws / "HANDOFF.md").write_text("# Demo Handoff\n", encoding="utf-8")
+
+        # Simulate 3 installed harnesses (claude, workbuddy with stale copy, cursor); windsurf NOT installed
+        (fake_home / ".claude").mkdir(parents=True)
+        (fake_home / ".cursor").mkdir(parents=True)
+        stale_wb = fake_home / ".workbuddy" / "skills" / "sameproject"
+        stale_wb.mkdir(parents=True)
+        (stale_wb / "SKILL.md").write_text("stale old skill", encoding="utf-8")
+
+        with patch.dict(os.environ, {"SAMEPROJECT_TOKEN": self.master_token}):
+            register(self.args("demo-proj", fake_state, ws))
+            SyncClient(self.args("demo-proj", fake_state, ws)).sync()
+
+        # Copy mode (Windows-compatible)
+        res_copy = sync_harnesses(fake_state, home=fake_home, prefer_symlink=False)
+        self.assertEqual(res_copy["projects_indexed"], 1)
+        synced_names = {item["harness"] for item in res_copy["synced"]}
+        self.assertEqual(synced_names, {"agents", "claude", "cursor", "workbuddy"})
+        self.assertIn("windsurf", res_copy["skipped_not_installed"])
+        self.assertFalse((fake_home / ".windsurf").exists())
+
+        for h_dir in (
+            fake_home / ".agents" / "skills" / "sameproject",
+            fake_home / ".claude" / "skills" / "sameproject",
+            fake_home / ".cursor" / "skills" / "sameproject",
+            fake_home / ".workbuddy" / "skills" / "sameproject",
+        ):
+            self.assertTrue((h_dir / "SKILL.md").is_file())
+            self.assertIn("harness sync", (h_dir / "SKILL.md").read_text(encoding="utf-8"))
+            state_md = (h_dir / LOCAL_STATE_FILENAME).read_text(encoding="utf-8")
+            self.assertIn("demo-proj", state_md)
+            self.assertIn("HANDOFF.md", state_md)
+            self.assertNotIn(self.master_token, state_md)
+
+        # Refresh updates copy-mode mirrors when a second project is bound
+        ws2 = self.root / "demo-ws-2"
+        ws2.mkdir()
+        (ws2 / "notes.md").write_text("hi\n", encoding="utf-8")
+        with patch.dict(os.environ, {"SAMEPROJECT_TOKEN": self.master_token}):
+            register(self.args("second-proj", fake_state, ws2))
+        self.assertTrue(refresh_harness_state_if_installed(fake_state, home=fake_home))
+        self.assertIn("second-proj", (stale_wb / LOCAL_STATE_FILENAME).read_text(encoding="utf-8"))
+
+        # On POSIX, symlink mode upgrades stale copies into symlinks pointing at canonical hub
+        if os.name != "nt":
+            res_link = sync_harnesses(fake_state, home=fake_home, prefer_symlink=True)
+            self.assertEqual(res_link["projects_indexed"], 2)
+            self.assertTrue(stale_wb.is_symlink())
+            self.assertEqual(stale_wb.resolve(), (fake_home / ".agents" / "skills" / "sameproject").resolve())
+
+        st = harness_status(fake_state, home=fake_home)
+        self.assertEqual(st["projects_bound"], 2)
+        self.assertTrue(all(h["state"] == "synced" for h in st["harnesses"]))
+
+        # Uninstall cleans skills without touching project files
+        un = uninstall_harnesses(home=fake_home)
+        self.assertEqual(un["removed_count"], 4)
+        self.assertTrue((ws / "HANDOFF.md").is_file())
 
 
 if __name__ == "__main__":

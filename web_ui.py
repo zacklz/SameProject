@@ -1064,22 +1064,25 @@ async function init() {
   $('app-view').classList.remove('hidden');
   $('prompt-setup').textContent =
 `请帮我在这台电脑上配置 SameProject 跨工具同步：
-1. 如果本机还没有客户端，请从 https://github.com/zacklz/sameproject 下载到 ~/.local/share/sameproject，并把其中的 .agents/skills/sameproject 安装为个人技能。
+1. 如果本机还没有客户端，请从 https://github.com/zacklz/sameproject 下载到 ~/.local/share/sameproject，并运行 sameproject.py harness sync，一键把 SameProject 技能与本机项目索引同步到本机已安装的全部 AI 工具（如 Codex / WorkBuddy / Antigravity / Claude Code / Cursor 等，只需装一次，无需逐个工具重复配置）。
 2. 连接到我的私有同步服务：${location.origin}（我会通过账密登录或在控制台签发的设备令牌授权，不要让我在聊天里发密码）。
-3. 装好后帮我查看服务端已有哪些项目，并问我要同步到本机哪个文件夹；顺便帮我配置后台静默同步（不要弹窗）。`;
+3. 装好后帮我查看服务端已有哪些项目，并问我要同步到本机哪个文件夹；顺便帮我开启后台静默同步（不要弹窗，Windows 用 daemon start 避免触发开机自启拦截）。`;
   $('prompt-resume').textContent =
 `请用 SameProject 同步并接手当前项目：先拉取最新内容，阅读项目里的交接笔记（如 HANDOFF.md 或 notes/progress.md），用几句话告诉我上次做到哪里、定过哪些结论以及下一步待办，确认后我们接着做。`;
   $('prompt-handoff').textContent =
 `我准备换一台电脑（或换一个 AI 工具）继续这个项目。请把本轮已经确认的结论、完成的工作、关键文件路径和下一步待办整理写进项目的交接笔记（如 HANDOFF.md 或 notes/progress.md），并用 SameProject 同步上传到服务端，告诉我同步结果。`;
   $('cli-help-box').textContent =
-`# 1. 账密登录（自动保存设备令牌，无需配环境变量）
+`# 1. 一键同步技能到本机全部已装 AI 工具（WorkBuddy/Claude/Codex/Cursor/AGY 等）
+python3 ~/.local/share/sameproject/sameproject.py harness sync
+
+# 2. 账密登录（自动保存设备令牌，无需配环境变量）
 python3 ~/.local/share/sameproject/sameproject.py login --server ${location.origin} --label "我的设备"
 
-# 2. 一键接入已有项目（全目录同步）
+# 3. 一键接入已有项目（全目录同步）
 python3 ~/.local/share/sameproject/sameproject.py join --project <项目ID> --workspace <本地目录> --server ${location.origin}
 
-# 3. 安装零弹窗静默后台守护（自动同步本机全部已绑定项目）
-python3 ~/.local/share/sameproject/sameproject.py daemon install`;
+# 4. 启动零弹窗静默后台守护（Windows 推荐 daemon start 零注册表写入；macOS 可用 daemon install）
+python3 ~/.local/share/sameproject/sameproject.py daemon start`;
   $('password-card').classList.toggle('hidden', state.authMode !== 'password');
   const res = await api('/api/projects');
   state.projects = res.projects;

@@ -11,6 +11,7 @@ import handoff
 import sync_transport
 from sync_client import SyncClient, join, list_registered, login_cli, logout_cli, register, remote_projects
 from sync_daemon import daemon_status, install_daemon, restart_daemon, start_daemon, stop_daemon, uninstall_daemon
+from sync_harness import harness_status, sync_harnesses, uninstall_harnesses
 from sync_watcher import make_log_reporter, run_agent, watch, watch_all
 from workspace_merge import MergeConflict, merge
 
@@ -207,6 +208,27 @@ def main():
         return daemon_status(args.state)
 
     daemon_parser.set_defaults(action=run_daemon)
+
+    harness_parser = commands.add_parser(
+        "harness",
+        help="Sync SameProject skill & local project index across all installed AI harnesses on this machine",
+    )
+    harness_parser.add_argument("harness_action", choices=["sync", "status", "uninstall"])
+    harness_parser.add_argument("--state", type=Path, default=Path.home() / ".sameproject")
+    harness_parser.add_argument("--extra-dir", action="append", default=[],
+                                help="Additional harness skills directory to include")
+    harness_parser.add_argument("--copy", action="store_true",
+                                help="Force copy mode instead of symlinks")
+
+    def run_harness(args):
+        if args.harness_action == "sync":
+            prefer_symlink = False if args.copy else None
+            return sync_harnesses(args.state, extra_dirs=args.extra_dir, prefer_symlink=prefer_symlink)
+        if args.harness_action == "uninstall":
+            return uninstall_harnesses(extra_dirs=args.extra_dir)
+        return harness_status(args.state, extra_dirs=args.extra_dir)
+
+    harness_parser.set_defaults(action=run_harness)
 
     args = parser.parse_args()
     if args.command == "open" and args.dry_run and not args.merge:
