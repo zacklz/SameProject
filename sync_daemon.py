@@ -4,9 +4,11 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import signal
 import subprocess
 import sys
+import time
 
 
 LAUNCHD_LABEL = "com.sameproject.watch"
@@ -123,6 +125,64 @@ def _stop_pid_file(pid_file):
     return stopped
 
 
+def _parse_launchctl_print(output):
+    state_match = re.search(r"^\s*state\s*=\s*(\S+)", output, re.M)
+    pid_match = re.search(r"^\s*pid\s*=\s*(\d+)", output, re.M)
+    state_str = state_match.group(1) if state_match else None
+    pid = int(pid_match.group(1)) if pid_match else None
+    running = (state_str == "running") or (pid is not None)
+    return {"loaded": True, "running": running, "pid": pid, "launchd_state": state_str}
+
+
+def _mac_launchd_info(uid=None):
+    uid = os.getuid() if uid is None else uid
+    target = f"gui/{uid}/{LAUNCHD_LABEL}"
+    res = subprocess.run(["launchctl", "print", target], capture_output=True, text=True, check=False)
+    if res.returncode == 0 and res.stdout:
+        return _parse_launchctl_print(res.stdout)
+    # Fallback 1: direct label query
+    lbl = subprocess.run(["launchctl", "list", LAUNCHD_LABEL], capture_output=True, text=True, check=False)
+    if lbl.returncode == 0 and lbl.stdout:
+        pid_m = re.search(r'"PID"\s*=\s*(\d+)', lbl.stdout)
+        pid = int(pid_m.group(1)) if pid_m else None
+        return {"loaded": True, "running": pid is not None, "pid": pid, "launchd_state": "running" if pid else "loaded"}
+    # Fallback 2: full launchctl list
+    lst = subprocess.run(["launchctl", "list"], capture_output=True, text=True, check=False)
+    running_line = next((ln for ln in lst.stdout.splitlines() if LAUNCHD_LABEL in ln), None)
+    if running_line:
+        parts = running_line.split()
+        pid = int(parts[0]) if parts and parts[0].isdigit() else None
+        return {"loaded": True, "running": pid is not None, "pid": pid, "launchd_state": "running" if pid else "loaded"}
+    return {"loaded": False, "running": False, "pid": None, "launchd_state": None}
+
+
+def _companion_cloudstorage_warnings(state_root):
+    if sys.platform != "darwin":
+        return []
+    projects_dir = Path(state_root).expanduser().resolve() / "projects"
+    if not projects_dir.is_dir():
+        return []
+    cloud_sources = []
+    for entry in sorted(projects_dir.iterdir()):
+        binding_file = entry / "binding.json"
+        if entry.name.startswith(".") or not binding_file.is_file():
+            continue
+        try:
+            binding = json.loads(binding_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        src = binding.get("companion_source")
+        if binding.get("companion") and isinstance(src, str) and "/Library/CloudStorage/" in src:
+            cloud_sources.append(f"{binding.get('project', entry.name)} ({src})")
+    if not cloud_sources:
+        return []
+    return [
+        f"macOS LaunchAgent accesses CloudStorage companion source(s): {', '.join(cloud_sources)}. "
+        f"If watch.log reports PermissionError, grant Full Disk Access to '{sys.executable}' in "
+        f"System Settings -> Privacy & Security and run 'sameproject.py daemon restart'."
+    ]
+
+
 def install_daemon(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
     state = Path(state_root).expanduser().resolve()
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -136,14 +196,35 @@ def install_daemon(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
         data = build_mac_plist(state, poll=poll, debounce=debounce, interval=interval)
         plist_file.write_bytes(plistlib.dumps(data))
         uid = os.getuid()
+        service_target = f"gui/{uid}/{LAUNCHD_LABEL}"
+        subprocess.run(["launchctl", "bootout", service_target], capture_output=True, check=False)
         subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(plist_file)], capture_output=True, check=False)
+        deadline = time.monotonic() + 2.5
+        while time.monotonic() < deadline and _mac_launchd_info(uid)["loaded"]:
+            time.sleep(0.15)
         boot = subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist_file)], capture_output=True, text=True)
         if boot.returncode != 0:
-            subprocess.run(["launchctl", "load", "-w", str(plist_file)], capture_output=True, check=True)
-        return {
+            time.sleep(0.5)
+            info = _mac_launchd_info(uid)
+            if not info["loaded"]:
+                boot = subprocess.run(
+                    ["launchctl", "bootstrap", f"gui/{uid}", str(plist_file)], capture_output=True, text=True,
+                )
+            info = _mac_launchd_info(uid)
+            if boot.returncode != 0 and not info["loaded"]:
+                detail = (boot.stderr or boot.stdout or f"exit {boot.returncode}").strip()
+                raise OSError(f"launchctl bootstrap failed: {detail}")
+        subprocess.run(["launchctl", "kickstart", "-k", service_target], capture_output=True, check=False)
+        info = _mac_launchd_info(uid)
+        result = {
             "status": "installed", "platform": "macos", "label": LAUNCHD_LABEL,
+            "running": info["running"], "pid": info["pid"],
             "plist": str(plist_file), "log_file": str(log_file),
         }
+        warnings = _companion_cloudstorage_warnings(state)
+        if warnings:
+            result["warnings"] = warnings
+        return result
 
     if os.name == "nt":
         import winreg
@@ -179,13 +260,18 @@ def install_daemon(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
     return {"status": "installed", "platform": sys.platform, "unit_file": str(unit_file), "log_file": str(log_file)}
 
 
+def restart_daemon(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
+    result = install_daemon(state_root, poll=poll, debounce=debounce, interval=interval)
+    return {**result, "status": "restarted"}
+
+
 def uninstall_daemon(state_root):
     state = Path(state_root).expanduser().resolve()
     if sys.platform == "darwin":
         plist_file = mac_plist_path()
         uid = os.getuid()
+        subprocess.run(["launchctl", "bootout", f"gui/{uid}/{LAUNCHD_LABEL}"], capture_output=True, check=False)
         subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(plist_file)], capture_output=True, check=False)
-        subprocess.run(["launchctl", "unload", "-w", str(plist_file)], capture_output=True, check=False)
         removed = False
         if plist_file.exists() and not plist_file.is_symlink():
             plist_file.unlink()
@@ -223,18 +309,17 @@ def daemon_status(state_root):
 
     if sys.platform == "darwin":
         plist_file = mac_plist_path()
-        res = subprocess.run(["launchctl", "list"], capture_output=True, text=True, check=False)
-        running_line = next((ln for ln in res.stdout.splitlines() if LAUNCHD_LABEL in ln), None)
-        pid = None
-        if running_line:
-            parts = running_line.split()
-            if parts and parts[0].isdigit():
-                pid = int(parts[0])
-        return {
-            "installed": plist_file.is_file(), "running": pid is not None, "pid": pid,
+        info = _mac_launchd_info()
+        result = {
+            "installed": plist_file.is_file(), "loaded": info["loaded"],
+            "running": info["running"], "pid": info["pid"], "launchd_state": info["launchd_state"],
             "platform": "macos", "plist": str(plist_file), "log_file": str(log_file),
             "recent_logs": recent_logs,
         }
+        warnings = _companion_cloudstorage_warnings(state)
+        if warnings:
+            result["warnings"] = warnings
+        return result
 
     if os.name == "nt":
         import winreg

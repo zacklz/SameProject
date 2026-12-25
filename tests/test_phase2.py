@@ -9,9 +9,10 @@ import unittest
 from unittest.mock import patch
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
-from sync_client import COMPANION_INDEX_FILE, SyncClient, join, list_registered, register
+from sync_client import COMPANION_INDEX_FILE, SyncClient, build_companion_index, join, list_registered, register
 from sync_daemon import (
-    LAUNCHD_LABEL, build_mac_plist, clean_daemon_env, daemon_command, daemon_log_path, windows_pythonw,
+    LAUNCHD_LABEL, _parse_launchctl_print, build_mac_plist, clean_daemon_env, daemon_command, daemon_log_path,
+    windows_pythonw,
 )
 from sync_watcher import make_log_reporter, watch_all
 
@@ -72,6 +73,55 @@ class DaemonHelperTest(unittest.TestCase):
             self.assertNotIn("CODEBUDDY_SAFE_DELETE_SANDBOX", cleaned)
             self.assertEqual(cleaned["PATH"], "/usr/bin")
             self.assertEqual(cleaned["HOME"], "/tmp")
+
+    def test_parse_launchctl_print_running_and_stopped(self):
+        running_out = """
+gui/501/com.sameproject.watch = {
+    active count = 1
+    state = running
+    pid = 19556
+}
+"""
+        parsed = _parse_launchctl_print(running_out)
+        self.assertTrue(parsed["loaded"])
+        self.assertTrue(parsed["running"])
+        self.assertEqual(parsed["pid"], 19556)
+        self.assertEqual(parsed["launchd_state"], "running")
+
+        stopped_out = """
+gui/501/com.sameproject.watch = {
+    active count = 0
+    state = not running
+}
+"""
+        parsed2 = _parse_launchctl_print(stopped_out)
+        self.assertTrue(parsed2["loaded"])
+        self.assertFalse(parsed2["running"])
+        self.assertIsNone(parsed2["pid"])
+
+    def test_companion_index_fails_loudly_on_permission_error_and_normalizes_nfc(self):
+        import unicodedata
+
+        with TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            src.mkdir()
+            nfd_name = unicodedata.normalize("NFD", "cafe\u0301.md")
+            (src / nfd_name).write_text("hi", encoding="utf-8")
+            md = build_companion_index(src, "demo")
+            self.assertIn(unicodedata.normalize("NFC", nfd_name), md)
+
+            with patch("sync_client.os.listdir", side_effect=PermissionError("Operation not permitted")):
+                with self.assertRaises(PermissionError):
+                    build_companion_index(src, "demo")
+
+            def fake_walk(path, followlinks=False, onerror=None):
+                if onerror:
+                    onerror(PermissionError("blocked subdir"))
+                return iter([])
+
+            with patch("sync_client.os.walk", side_effect=fake_walk):
+                with self.assertRaises(PermissionError):
+                    build_companion_index(src, "demo")
 
 
 @unittest.skipUnless(SERVER_AVAILABLE, "server dependencies")
@@ -225,6 +275,35 @@ class Phase2IntegrationTest(unittest.TestCase):
             self.assertEqual(len(listed), 1)
             self.assertTrue(listed[0]["companion"])
             self.assertEqual(Path(listed[0]["companion_source"]), onedrive_a)
+
+            # Drop-to-zero safety guard: if local OneDrive suddenly looks empty (e.g. TCC or unmounted),
+            # refuse to overwrite populated WORKSPACE_INDEX.md and raise explicit PermissionError!
+            empty_dir = self.root / "empty-onedrive"
+            empty_dir.mkdir()
+            prev_idx = (comp_ws_a / COMPANION_INDEX_FILE).read_text(encoding="utf-8")
+            c_a.companion_source = empty_dir
+            with self.assertRaises(PermissionError):
+                c_a.sync()
+            self.assertEqual((comp_ws_a / COMPANION_INDEX_FILE).read_text(encoding="utf-8"), prev_idx)
+            self.assertIn("Refusing to overwrite", c_a.status()["error"])
+            c_a.companion_source = onedrive_a
+
+            # Ping-pong circuit breaker: >3 consecutive index overwrites in 5m pauses auto-refresh
+            # while still keeping HANDOFF.md sync healthy!
+            for idx in range(4):
+                (onedrive_a / "reports" / f"churn-{idx}.txt").write_text(f"v{idx}", encoding="utf-8")
+                c_a.sync()
+            st = c_a.status()
+            self.assertIsNone(st["error"])
+            self.assertIsNotNone(st["warning"])
+            self.assertIn("ping-pong", st["warning"])
+            # Next OneDrive file change is paused from churning index, while HANDOFF.md still syncs!
+            (onedrive_a / "reports" / "churn-after-trip.txt").write_text("paused", encoding="utf-8")
+            (comp_ws_a / "HANDOFF.md").write_text("# Updated handoff during cooldown\n", encoding="utf-8")
+            c_a.sync()
+            self.assertNotIn("churn-after-trip.txt", (comp_ws_a / COMPANION_INDEX_FILE).read_text(encoding="utf-8"))
+            c_b.sync()
+            self.assertIn("Updated handoff during cooldown", (comp_ws_b / "HANDOFF.md").read_text(encoding="utf-8"))
 
     def test_watch_all_multi_project_dynamic_discovery_and_isolation(self):
         state = self.root / "multi-state"

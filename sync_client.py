@@ -7,11 +7,13 @@ from getpass import getpass
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import stat
 import sys
 from tempfile import TemporaryDirectory
 import time
+import unicodedata
 from uuid import uuid4
 
 from handoff import (
@@ -35,6 +37,10 @@ IGNORED_FILES = {"thumbs.db", "desktop.ini"}
 IGNORE_FILENAME = ".sameprojectignore"
 COMPANION_INDEX_FILE = "WORKSPACE_INDEX.md"
 COMPANION_MAX_INDEX_ROWS = 2000
+COMPANION_PINGPONG_WINDOW = 300.0
+COMPANION_PINGPONG_LIMIT = 3
+COMPANION_PINGPONG_COOLDOWN = 900.0
+INDEX_COUNT_RE = re.compile(r"\*\*文件总数\*\*：(\d+)")
 
 
 def _human_size(num_bytes):
@@ -47,11 +53,33 @@ def _human_size(num_bytes):
     return f"{num_bytes / (1024 * 1024 * 1024):.2f} GB"
 
 
-def build_companion_index(source_root, project):
-    """Build a deterministic read-only Markdown index of a OneDrive/external folder."""
+def _parse_index_file_count(text):
+    if not text:
+        return None
+    match = INDEX_COUNT_RE.search(text)
+    return int(match.group(1)) if match else None
+
+
+def _scan_companion_source(source_root, project):
+    """Read-only scan of an external sync folder; fails loudly on permission errors."""
+    root_path = Path(source_root)
+    try:
+        os.listdir(root_path)
+    except OSError as error:
+        raise PermissionError(
+            f"Cannot list companion source directory '{root_path}' ({error}). "
+            f"On macOS, grant Full Disk Access to '{sys.executable}' in System Settings -> Privacy & Security "
+            f"and run 'sameproject.py daemon restart'."
+        ) from error
+
+    walk_errors = []
+
+    def on_walk_error(err):
+        walk_errors.append(err)
+
     rows = []
     total_bytes = 0
-    for current_root, dirnames, filenames in os.walk(source_root, followlinks=False):
+    for current_root, dirnames, filenames in os.walk(root_path, followlinks=False, onerror=on_walk_error):
         current_path = Path(current_root)
         kept = []
         for name in sorted(dirnames):
@@ -74,10 +102,18 @@ def build_companion_index(source_root, project):
                 continue
             if info is None or not stat.S_ISREG(info.st_mode):
                 continue
-            rel = candidate.relative_to(source_root).as_posix()
+            rel = unicodedata.normalize("NFC", candidate.relative_to(root_path).as_posix())
             size = info.st_size
             total_bytes += size
             rows.append((rel, size))
+
+    if walk_errors:
+        first = walk_errors[0]
+        raise PermissionError(
+            f"Failed to scan companion source '{root_path}' ({len(walk_errors)} error(s), e.g. {first}). "
+            f"Refusing to publish a partial or empty {COMPANION_INDEX_FILE}."
+        ) from first
+
     rows.sort(key=lambda item: item[0])
     lines = [
         f"# 工作区文件索引（OneDrive 伴生模式 · {project}）",
@@ -96,7 +132,13 @@ def build_companion_index(source_root, project):
     if len(rows) > COMPANION_MAX_INDEX_ROWS:
         lines.append(f"\n> 仅展示前 {COMPANION_MAX_INDEX_ROWS} 个文件（共 {len(rows)} 个）。")
     lines.append("")
-    return "\n".join(lines)
+    return "\n".join(lines), len(rows)
+
+
+def build_companion_index(source_root, project):
+    """Build a deterministic read-only Markdown index of a OneDrive/external folder."""
+    markdown, _ = _scan_companion_source(source_root, project)
+    return markdown
 
 
 def now():
@@ -531,14 +573,51 @@ class SyncClient:
         if not force and (now_mono - self._last_index_refresh) < 10.0:
             return False
         self._last_index_refresh = now_mono
+
+        now_wall = time.time()
+        guard = self.state.get("companion_index_guard") if isinstance(self.state, dict) else None
+        if isinstance(guard, dict) and now_wall < float(guard.get("paused_until", 0)):
+            return False
+
         info = entry_stat(self.companion_source)
         if info is None or not stat.S_ISDIR(info.st_mode):
-            return False
-        content = build_companion_index(self.companion_source, self.project).encode("utf-8")
+            raise PermissionError(
+                f"Companion source directory is unavailable: '{self.companion_source}'. "
+                f"Refusing to overwrite {COMPANION_INDEX_FILE}."
+            )
+        markdown, new_count = _scan_companion_source(self.companion_source, self.project)
+        content = markdown.encode("utf-8")
         target = self.workspace / COMPANION_INDEX_FILE
         existing = read_file(target, MAX_BYTES) if entry_stat(target) is not None else None
         if existing == content:
             return False
+
+        if existing is not None and new_count == 0:
+            prev_count = _parse_index_file_count(existing.decode("utf-8", errors="replace"))
+            if prev_count is not None and prev_count > 0:
+                raise PermissionError(
+                    f"Companion source '{self.companion_source}' scanned 0 files while existing {COMPANION_INDEX_FILE} "
+                    f"has {prev_count} files. Refusing to overwrite with an empty index (check OneDrive mount or "
+                    f"macOS Full Disk Access for '{sys.executable}')."
+                )
+
+        if existing is not None and isinstance(self.state, dict) and "observed" in self.state:
+            guard = self.state.setdefault("companion_index_guard", {"writes": [], "paused_until": 0})
+            recent = [ts for ts in guard.get("writes", []) if now_wall - ts < COMPANION_PINGPONG_WINDOW]
+            if len(recent) >= COMPANION_PINGPONG_LIMIT:
+                guard["writes"] = recent
+                guard["paused_until"] = now_wall + COMPANION_PINGPONG_COOLDOWN
+                self.state["companion_warning"] = (
+                    f"{COMPANION_INDEX_FILE} changed more than {COMPANION_PINGPONG_LIMIT} times in "
+                    f"{int(COMPANION_PINGPONG_WINDOW)}s; paused automatic index refresh for "
+                    f"{int(COMPANION_PINGPONG_COOLDOWN // 60)}m to prevent cross-device ping-pong."
+                )
+                self.save_state()
+                return False
+            recent.append(now_wall)
+            guard["writes"] = recent
+            self.state.pop("companion_warning", None)
+
         with TemporaryDirectory(prefix=".idx-", dir=self.workspace) as temporary:
             staged = Path(temporary) / COMPANION_INDEX_FILE
             sync_write(staged, content)
@@ -547,8 +626,10 @@ class SyncClient:
         return True
 
     def stat_signature(self):
-        self.refresh_companion_index(force=False)
         state = read_json(self.directory / "state.json")
+        guard = state.get("companion_index_guard")
+        if not (isinstance(guard, dict) and time.time() < float(guard.get("paused_until", 0))):
+            self.refresh_companion_index(force=False)
         if self.mode == "dirs":
             patterns = self.ignore_patterns()
             paths = set(self.static_paths) | self.discover_local_paths(patterns)
@@ -578,7 +659,8 @@ class SyncClient:
             "companion": self.companion,
             "companion_source": str(self.companion_source) if self.companion_source is not None else None,
             "head": state.get("head"), "queued": len(state["queue"]), "last_success": state.get("last_success"),
-            "error": state.get("error"), "conflict_directory": state.get("conflict_directory"),
+            "error": state.get("error"), "warning": state.get("companion_warning"),
+            "conflict_directory": state.get("conflict_directory"),
             "pending_journal": str(journal_path(self.workspace)) if journal_path(self.workspace).is_dir() else None,
         }
 

@@ -60,6 +60,16 @@ python3 sameproject.py sync --project demo
 - `history --project demo` 查看项目历史快照与每次变更摘要；`restore --project demo --version <版本号> [--file <路径>]` 恢复整项目或单个文件。
 - `trash --project demo` 查看本机 30 天安全回收站中的被删文件（过期自动清理，也可通过 `SAMEPROJECT_TRASH_DAYS` 调整天数）。
 - `list` 列出本机已绑定的全部项目；`projects --server https://sync.example.com` 列出服务端已有项目。每个本地命令都可以用 `--state` 指定单独的本机状态目录，默认 `~/.sameproject`。
+- `daemon install` / `daemon restart` / `daemon status` / `daemon uninstall` 管理本机零弹窗单进程后台守护（macOS `LaunchAgent` / Windows `pythonw.exe`）。
+
+## OneDrive 伴生模式与 macOS 权限排障
+
+对于已由 OneDrive / iCloud 同步的大目录，请使用 `--companion`（`register` / `join`）：SameProject 保持原目录严格只读，只在 `~/.sameproject/companions/<project>/` 中同步 `HANDOFF.md` 与自动扫描生成的 `WORKSPACE_INDEX.md`。
+
+- **macOS `~/Library/CloudStorage/`（OneDrive）权限要求**：macOS TCC 默认不允许 `launchd` 后台 `python3` 进程读取 OneDrive（`CloudStorage`）目录；如果从受限 IDE/Agent 会话加载守护进程，可能触发 `PermissionError`。请按以下步骤处理：
+  1. 在「**系统设置 → 隐私与安全性 → 完全磁盘访问权限**」中勾选/添加守护进程实际使用的 `python3`（可通过 `launchctl print gui/$(id -u)/com.sameproject.watch | grep program` 查看路径，例如 `/Library/Developer/CommandLineTools/usr/bin/python3` 或 Homebrew `python3`）。
+  2. 在系统原生终端中执行 `python3 ~/.local/share/sameproject/sameproject.py daemon restart` 重新加载守护进程。
+- **防空覆盖与乒乓熔断**：若源目录因权限不足或未挂载而不可读，客户端会显式报 `PermissionError` 并**拒绝用 0 文件空索引覆盖已有索引**；若跨端在 5 分钟内连续覆写 `WORKSPACE_INDEX.md` 超过 3 次，自动熔断索引刷新 15 分钟并写入 `status.warning`（不影响 `HANDOFF.md` 正常同步）。
 
 退出码 `0` 表示成功，`3` 表示冲突，`4` 表示需要重试且本地改动仍在工作区或 outbox，`1` 表示配置、权限、校验或文件系统错误。`watch` 遇到冲突时退出并显示报告，暂时断网时继续定时重试。
 
