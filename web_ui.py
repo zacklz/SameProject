@@ -6,6 +6,14 @@ WEB_HTML = r"""<!DOCTYPE html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SameProject 控制台</title>
+<script>
+(function(){
+  try {
+    var t = localStorage.getItem('sameproject_theme') || 'system';
+    if (t === 'dark' || t === 'light') document.documentElement.setAttribute('data-theme', t);
+  } catch(e) {}
+})();
+</script>
 <style>
   :root {
     --bg: #f6f7f9;
@@ -16,12 +24,82 @@ WEB_HTML = r"""<!DOCTYPE html>
     --muted: #64748b;
     --primary: #2563eb;
     --primary-hover: #1d4ed8;
+    --primary-soft: #eff6ff;
+    --primary-badge: #dbeafe;
     --danger: #dc2626;
+    --danger-border: #fecaca;
+    --danger-bg: #fef2f2;
     --success: #16a34a;
     --warn: #d97706;
+    --quote-text: #334155;
+    --banner-bg: #eff6ff;
+    --banner-border: #bfdbfe;
+    --banner-text: #1e3a8a;
+    --chip-add-bg: #dcfce7; --chip-add-fg: #166534;
+    --chip-mod-bg: #dbeafe; --chip-mod-fg: #1e40af;
+    --chip-ren-bg: #fef3c7; --chip-ren-fg: #92400e;
+    --chip-del-bg: #fee2e2; --chip-del-fg: #991b1b;
+    --checker-a: #f1f5f9; --checker-b: #ffffff;
+    --shadow: 0 10px 30px rgba(15,23,42,.06);
     --radius: 10px;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  [data-theme="dark"] {
+    --bg: #0b0f17;
+    --surface: #131a26;
+    --surface-2: #1c2536;
+    --border: #263247;
+    --text: #e6edf7;
+    --muted: #94a3b8;
+    --primary: #3b82f6;
+    --primary-hover: #60a5fa;
+    --primary-soft: #172554;
+    --primary-badge: #1e3a8a;
+    --danger: #f87171;
+    --danger-border: #7f1d1d;
+    --danger-bg: #2a1215;
+    --success: #22c55e;
+    --warn: #f59e0b;
+    --quote-text: #cbd5e1;
+    --banner-bg: #172554;
+    --banner-border: #1d4ed8;
+    --banner-text: #bfdbfe;
+    --chip-add-bg: #14532d; --chip-add-fg: #86efac;
+    --chip-mod-bg: #1e3a8a; --chip-mod-fg: #93c5fd;
+    --chip-ren-bg: #78350f; --chip-ren-fg: #fde68a;
+    --chip-del-bg: #7f1d1d; --chip-del-fg: #fca5a5;
+    --checker-a: #1e293b; --checker-b: #0f172a;
+    --shadow: 0 10px 30px rgba(0,0,0,.45);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0b0f17;
+      --surface: #131a26;
+      --surface-2: #1c2536;
+      --border: #263247;
+      --text: #e6edf7;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-hover: #60a5fa;
+      --primary-soft: #172554;
+      --primary-badge: #1e3a8a;
+      --danger: #f87171;
+      --danger-border: #7f1d1d;
+      --danger-bg: #2a1215;
+      --success: #22c55e;
+      --warn: #f59e0b;
+      --quote-text: #cbd5e1;
+      --banner-bg: #172554;
+      --banner-border: #1d4ed8;
+      --banner-text: #bfdbfe;
+      --chip-add-bg: #14532d; --chip-add-fg: #86efac;
+      --chip-mod-bg: #1e3a8a; --chip-mod-fg: #93c5fd;
+      --chip-ren-bg: #78350f; --chip-ren-fg: #fde68a;
+      --chip-del-bg: #7f1d1d; --chip-del-fg: #fca5a5;
+      --checker-a: #1e293b; --checker-b: #0f172a;
+      --shadow: 0 10px 30px rgba(0,0,0,.45);
+    }
   }
   * { box-sizing: border-box; }
   body { margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.6; }
@@ -30,18 +108,20 @@ WEB_HTML = r"""<!DOCTYPE html>
   button:hover { background: var(--surface-2); }
   button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
   button.primary:hover { background: var(--primary-hover); }
-  button.danger { color: var(--danger); border-color: #fecaca; }
-  button.danger:hover { background: #fef2f2; }
+  button.danger { color: var(--danger); border-color: var(--danger-border); }
+  button.danger:hover { background: var(--danger-bg); }
   button.sm { padding: 4px 9px; font-size: 12px; }
-  input[type=text], input[type=password], textarea {
+  input[type=text], input[type=password], textarea, select {
     width: 100%; border: 1px solid var(--border); border-radius: 7px; padding: 8px 11px; background: var(--surface); color: var(--text);
   }
-  input:focus, textarea:focus { outline: 2px solid #93c5fd; border-color: var(--primary); }
+  select { width: auto; }
+  input:focus, textarea:focus, select:focus { outline: 2px solid #93c5fd; border-color: var(--primary); }
   .hidden { display: none !important; }
 
   /* Login screen */
-  #login-view { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
-  .login-card { width: 100%; max-width: 380px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 28px; box-shadow: 0 10px 30px rgba(15,23,42,.06); }
+  #login-view { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; position: relative; }
+  .login-theme { position: fixed; top: 16px; right: 16px; }
+  .login-card { width: 100%; max-width: 380px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 28px; box-shadow: var(--shadow); }
   .login-card h1 { margin: 0 0 6px; font-size: 20px; }
   .login-card p { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
   .field { margin-bottom: 14px; }
@@ -58,8 +138,8 @@ WEB_HTML = r"""<!DOCTYPE html>
   .brand-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--success); display: inline-block; }
   .tabs { display: flex; gap: 4px; }
   .tab { border: none; background: transparent; padding: 7px 13px; border-radius: 7px; color: var(--muted); font-weight: 500; }
-  .tab.active { background: #eff6ff; color: var(--primary); }
-  .user-bar { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
+  .tab.active { background: var(--primary-soft); color: var(--primary); }
+  .user-bar { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
 
   main { flex: 1; display: flex; overflow: hidden; }
   .sidebar {
@@ -71,9 +151,9 @@ WEB_HTML = r"""<!DOCTYPE html>
   .proj-list { max-height: 180px; overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
   .proj-item { padding: 7px 10px; border-radius: 7px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; }
   .proj-item:hover { background: var(--surface-2); }
-  .proj-item.active { background: #eff6ff; color: var(--primary); font-weight: 600; }
+  .proj-item.active { background: var(--primary-soft); color: var(--primary); font-weight: 600; }
   .badge { font-size: 11px; padding: 1px 6px; border-radius: 99px; background: var(--surface-2); color: var(--muted); }
-  .proj-item.active .badge { background: #dbeafe; color: var(--primary); }
+  .proj-item.active .badge { background: var(--primary-badge); color: var(--primary); }
 
   .file-tree { flex: 1; overflow-y: auto; padding: 8px 10px 20px; }
   .tree-dir { font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px 6px 2px; margin-top: 4px; word-break: break-all; }
@@ -82,7 +162,7 @@ WEB_HTML = r"""<!DOCTYPE html>
     align-items: center; gap: 6px; font-size: 13px; word-break: break-all;
   }
   .tree-file:hover { background: var(--surface-2); }
-  .tree-file.active { background: #eff6ff; color: var(--primary); font-weight: 500; }
+  .tree-file.active { background: var(--primary-soft); color: var(--primary); font-weight: 500; }
   .tree-size { font-size: 11px; color: var(--muted); flex-shrink: 0; }
 
   .content { flex: 1; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
@@ -102,7 +182,8 @@ WEB_HTML = r"""<!DOCTYPE html>
   .md h3 { font-size: 16px; margin-top: 18px; }
   .md p { margin: 10px 0; }
   .md ul, .md ol { padding-left: 22px; }
-  .md blockquote { margin: 12px 0; padding: 6px 14px; border-left: 3px solid var(--primary); background: var(--surface-2); color: #334155; border-radius: 0 6px 6px 0; }
+  .md blockquote { margin: 12px 0; padding: 6px 14px; border-left: 3px solid var(--primary); background: var(--surface-2); color: var(--quote-text); border-radius: 0 6px 6px 0; }
+  .md a { color: var(--primary); }
   .md code { font-family: var(--mono); font-size: 12.5px; background: var(--surface-2); padding: 2px 5px; border-radius: 4px; }
   .md pre { background: #0f172a; color: #e2e8f0; padding: 14px 16px; border-radius: 8px; overflow-x: auto; font-size: 12.5px; }
   .md pre code { background: none; color: inherit; padding: 0; }
@@ -112,7 +193,7 @@ WEB_HTML = r"""<!DOCTYPE html>
   .md img { max-width: 100%; border-radius: 8px; border: 1px solid var(--border); margin: 8px 0; }
   .code-view { font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; background: #0f172a; color: #e2e8f0; padding: 16px; border-radius: 8px; overflow-x: auto; }
   .img-preview { text-align: center; }
-  .img-preview img { max-width: 100%; max-height: 70vh; border-radius: 8px; border: 1px solid var(--border); background: repeating-conic-gradient(#f1f5f9 0% 25%, #fff 0% 50%) 50%/16px 16px; }
+  .img-preview img { max-width: 100%; max-height: 70vh; border-radius: 8px; border: 1px solid var(--border); background: repeating-conic-gradient(var(--checker-a) 0% 25%, var(--checker-b) 0% 50%) 50%/16px 16px; }
   .editor-area { width: 100%; min-height: 62vh; font-family: var(--mono); font-size: 13px; line-height: 1.55; resize: vertical; }
 
   /* Full page panels (History, Logs, Tokens) */
@@ -122,11 +203,11 @@ WEB_HTML = r"""<!DOCTYPE html>
   .meta { font-size: 12px; color: var(--muted); display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
   .chip { font-size: 12px; padding: 2px 8px; border-radius: 6px; font-family: var(--mono); }
-  .chip.add { background: #dcfce7; color: #166534; }
-  .chip.mod { background: #dbeafe; color: #1e40af; }
-  .chip.ren { background: #fef3c7; color: #92400e; }
-  .chip.del { background: #fee2e2; color: #991b1b; }
-  .banner { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e3a8a; border-radius: 8px; padding: 10px 14px; font-size: 13px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .chip.add { background: var(--chip-add-bg); color: var(--chip-add-fg); }
+  .chip.mod { background: var(--chip-mod-bg); color: var(--chip-mod-fg); }
+  .chip.ren { background: var(--chip-ren-bg); color: var(--chip-ren-fg); }
+  .chip.del { background: var(--chip-del-bg); color: var(--chip-del-fg); }
+  .banner { background: var(--banner-bg); border: 1px solid var(--banner-border); color: var(--banner-text); border-radius: 8px; padding: 10px 14px; font-size: 13px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
   .token-box { background: #0f172a; color: #86efac; padding: 12px 14px; border-radius: 8px; font-family: var(--mono); font-size: 13px; word-break: break-all; margin: 10px 0; }
   .grid-2 { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; }
   .toast { position: fixed; bottom: 18px; right: 18px; background: #18202c; color: #fff; padding: 10px 16px; border-radius: 8px; font-size: 13px; z-index: 999; box-shadow: 0 8px 20px rgba(0,0,0,.2); }
@@ -140,6 +221,7 @@ WEB_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
 <div id="login-view" class="hidden">
+  <button class="sm login-theme theme-toggle" type="button" title="切换浅色/深色/跟随系统"></button>
   <div class="login-card">
     <h1>SameProject</h1>
     <p id="login-subtitle">私有跨设备项目同步与文档控制台</p>
@@ -168,6 +250,7 @@ WEB_HTML = r"""<!DOCTYPE html>
       <button class="tab" data-tab="tokens">设备与令牌</button>
     </div>
     <div class="user-bar">
+      <button class="sm theme-toggle" type="button" title="切换浅色/深色/跟随系统"></button>
       <span id="whoami"></span>
       <button class="sm" id="logout-btn">退出</button>
     </div>
@@ -237,6 +320,20 @@ WEB_HTML = r"""<!DOCTYPE html>
   <!-- Devices & Tokens -->
   <section id="tab-tokens" class="panel hidden">
     <div class="panel-inner">
+      <div class="row-card" id="password-card">
+        <h3 style="margin:0 0 8px">修改登录密码</h3>
+        <p style="margin:0 0 12px;color:var(--muted);font-size:13px">修改后立即生效（持久化保存，重启容器不丢失），其他浏览器会话将自动退出。</p>
+        <form id="pwd-form" style="display:grid;gap:10px;max-width:420px">
+          <input id="cur-pwd" type="password" autocomplete="current-password" placeholder="当前密码" required>
+          <input id="new-pwd" type="password" autocomplete="new-password" placeholder="新密码（至少 8 位）" required minlength="8">
+          <input id="new-pwd2" type="password" autocomplete="new-password" placeholder="再次确认新密码" required minlength="8">
+          <div style="display:flex;align-items:center;gap:10px">
+            <button type="submit" class="primary">保存新密码</button>
+            <span id="pwd-msg" style="font-size:12px"></span>
+          </div>
+        </form>
+      </div>
+
       <div class="row-card">
         <h3 style="margin:0 0 8px">生成新设备令牌</h3>
         <p style="margin:0 0 12px;color:var(--muted);font-size:13px">客户端可直接通过 <code>sameproject.py login</code> 账密登录自动签发；需要手动配令牌或更换旧令牌时，可在此签发、一键更换或吊销。</p>
@@ -289,6 +386,31 @@ function toast(msg) {
   clearTimeout(el._t);
   el._t = setTimeout(() => el.classList.add('hidden'), 2600);
 }
+
+const THEME_ORDER = ['system', 'light', 'dark'];
+const THEME_LABELS = {system: '💻 跟随系统', light: '☀ 浅色', dark: '🌙 深色'};
+function applyTheme(mode) {
+  const m = THEME_ORDER.includes(mode) ? mode : 'system';
+  if (m === 'system') document.documentElement.removeAttribute('data-theme');
+  else document.documentElement.setAttribute('data-theme', m);
+  try { localStorage.setItem('sameproject_theme', m); } catch (e) {}
+  document.querySelectorAll('.theme-toggle').forEach(btn => { btn.textContent = THEME_LABELS[m]; });
+}
+function initTheme() {
+  let saved = 'system';
+  try { saved = localStorage.getItem('sameproject_theme') || 'system'; } catch (e) {}
+  applyTheme(saved);
+  document.querySelectorAll('.theme-toggle').forEach(btn => {
+    btn.addEventListener('click', () => {
+      let cur = 'system';
+      try { cur = localStorage.getItem('sameproject_theme') || 'system'; } catch (e) {}
+      const next = THEME_ORDER[(THEME_ORDER.indexOf(cur) + 1) % THEME_ORDER.length];
+      applyTheme(next);
+      toast('主题已切换：' + THEME_LABELS[next]);
+    });
+  });
+}
+initTheme();
 
 async function api(path, opts = {}) {
   const headers = Object.assign({'X-Requested-With': 'sameproject-web'}, opts.headers || {});
@@ -435,8 +557,27 @@ python3 ~/.local/share/sameproject/sameproject.py join --project <项目ID> --wo
 
 # 3. 后台实时监听
 python3 ~/.local/share/sameproject/sameproject.py watch --project <项目ID>`;
+  $('password-card').classList.toggle('hidden', state.authMode !== 'password');
   await loadProjects();
 }
+
+$('pwd-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const msg = $('pwd-msg');
+  msg.textContent = '';
+  const p1 = $('new-pwd').value, p2 = $('new-pwd2').value;
+  if (p1 !== p2) { msg.style.color = 'var(--danger)'; msg.textContent = '两次输入的新密码不一致'; return; }
+  try {
+    await api('/api/auth/password', {
+      method: 'POST', json: {current_password: $('cur-pwd').value, new_password: p1},
+    });
+    $('cur-pwd').value = ''; $('new-pwd').value = ''; $('new-pwd2').value = '';
+    msg.style.color = 'var(--success)'; msg.textContent = '密码已更新';
+    toast('登录密码已修改');
+  } catch (err) {
+    msg.style.color = 'var(--danger)'; msg.textContent = err.message;
+  }
+});
 
 $('login-form').addEventListener('submit', async (e) => {
   e.preventDefault();

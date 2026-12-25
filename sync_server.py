@@ -55,6 +55,11 @@ def create_app(data, token=None, *, web_user=None, web_password=None):
         if password_auth_enabled:
             user = str(payload.get("username", "")).strip()
             pwd = str(payload.get("password", ""))
+            if not user:
+                return None
+            stored_ok = index.verify_web_account(user, pwd)
+            if stored_ok is not None:
+                return user if stored_ok else None
             if hmac.compare_digest(user.encode(), web_user.encode()) and hmac.compare_digest(pwd.encode(), web_password.encode()):
                 return web_user
             return None
@@ -142,6 +147,24 @@ def create_app(data, token=None, *, web_user=None, web_password=None):
         resp = make_response({"authenticated": False})
         resp.delete_cookie("sp_session", path="/")
         return resp
+
+    @app.post("/api/auth/password")
+    def auth_change_password():
+        if not password_auth_enabled:
+            return {"error": "当前实例未启用账密登录模式"}, 400
+        user = current_session_user()
+        if user is None:
+            return {"error": "请先使用网页账密登录"}, 401
+        payload = request.get_json(silent=True) or {}
+        current_pwd = str(payload.get("current_password", ""))
+        new_pwd = str(payload.get("new_password", ""))
+        if verify_credentials({"username": user, "password": current_pwd}) != user:
+            return {"error": "当前密码不正确"}, 401
+        try:
+            res = index.set_web_password(user, new_pwd, keep_session=request.cookies.get("sp_session", ""))
+        except ValueError as error:
+            return {"error": str(error)}, 400
+        return {"status": "password_updated", **res}
 
     @app.post("/api/auth/token")
     def auth_issue_cli_token():

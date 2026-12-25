@@ -94,6 +94,34 @@ class WebConsoleAndTrashTest(unittest.TestCase):
         self.assertEqual(tc.delete(f"/api/tokens/{tid2}", headers=csrf).status_code, 200)
         self.assertEqual(tc.get("/v2/projects", headers={"Authorization": f"Bearer {tok2}"}).status_code, 401)
 
+        # Verify password change persists in SQLite and invalidates old password + other sessions
+        root_html = tc.get("/").get_data(as_text=True)
+        self.assertIn("theme-toggle", root_html)
+        self.assertIn("prefers-color-scheme: dark", root_html)
+        self.assertEqual(
+            tc.post("/api/auth/password", json={"current_password": "wrong", "new_password": "new-pass-2026"},
+                    headers=csrf).status_code,
+            401,
+        )
+        self.assertEqual(
+            tc.post("/api/auth/password", json={"current_password": self.web_pass, "new_password": "short"},
+                    headers=csrf).status_code,
+            400,
+        )
+        new_pass = "changed-strong-pass-2026"
+        changed = tc.post("/api/auth/password", json={"current_password": self.web_pass, "new_password": new_pass},
+                          headers=csrf)
+        self.assertEqual(changed.status_code, 200)
+        # Current session remains valid, old password rejected, new password works for fresh login!
+        self.assertTrue(tc.get("/api/auth/status").json["authenticated"])
+        fresh = self.app.test_client()
+        self.assertEqual(
+            fresh.post("/api/auth/login", json={"username": self.web_user, "password": self.web_pass}).status_code, 401
+        )
+        self.assertEqual(
+            fresh.post("/api/auth/login", json={"username": self.web_user, "password": new_pass}).status_code, 200
+        )
+
         # CLI password login stores credentials.json and syncs with NO SAMEPROJECT_TOKEN in env!
         st = self.root / "cli-state"
         ws = self.root / "cli-ws"
@@ -102,7 +130,7 @@ class WebConsoleAndTrashTest(unittest.TestCase):
         with patch.dict(os.environ, {"SAMEPROJECT_TOKEN": ""}):
             res = login_cli(SimpleNamespace(
                 server=self.url, state=st, allow_http=False,
-                user=self.web_user, password=self.web_pass, label="MacMini",
+                user=self.web_user, password=new_pass, label="MacMini",
             ))
             self.assertEqual(res["status"], "logged_in")
             c_args = self.args("auth-proj", st, ws)

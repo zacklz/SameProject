@@ -69,7 +69,29 @@ CREATE TABLE IF NOT EXISTS sync_events (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_sync_events_project ON sync_events(project, id DESC);
+CREATE TABLE IF NOT EXISTS web_accounts (
+    username TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
+
+
+def hash_password(password):
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("ascii"), 200_000).hex()
+    return f"pbkdf2_sha256$200000${salt}${dk}"
+
+
+def verify_password_hash(password, stored):
+    try:
+        scheme, iterations, salt, expected = stored.split("$", 3)
+        if scheme != "pbkdf2_sha256":
+            return False
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("ascii"), int(iterations)).hex()
+        return secrets.compare_digest(dk, expected)
+    except (ValueError, TypeError):
+        return False
 
 
 def now_utc():
@@ -583,6 +605,36 @@ class SyncIndex:
             return
         with closing(self.connect()) as db, db:
             db.execute("DELETE FROM web_sessions WHERE session_sha256 = ?", (sha256_text(raw),))
+
+    def has_web_account(self, username):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT 1 FROM web_accounts WHERE username = ?", (username,)).fetchone()
+        return row is not None
+
+    def verify_web_account(self, username, password):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT password_hash FROM web_accounts WHERE username = ?", (username,)).fetchone()
+        if row is None:
+            return None
+        return verify_password_hash(password, row["password_hash"])
+
+    def set_web_password(self, username, new_password, *, keep_session=None):
+        if not isinstance(new_password, str) or not (8 <= len(new_password) <= 128):
+            raise ValueError("新密码长度需在 8 到 128 位之间。")
+        encoded = hash_password(new_password)
+        updated = now_utc().isoformat()
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "INSERT INTO web_accounts (username, password_hash, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash, updated_at=excluded.updated_at",
+                (username, encoded, updated),
+            )
+            if keep_session:
+                db.execute("DELETE FROM web_sessions WHERE username = ? AND session_sha256 != ?",
+                           (username, sha256_text(keep_session)))
+            else:
+                db.execute("DELETE FROM web_sessions WHERE username = ?", (username,))
+        return {"username": username, "updated_at": updated}
 
     def create_device_token(self, label, *, device_id=None):
         cleaned = (label or "").strip()[:64] or "未命名设备"
