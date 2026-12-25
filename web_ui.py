@@ -173,7 +173,9 @@ WEB_HTML = r"""<!DOCTYPE html>
   button.ghost { border-color: transparent; background: transparent; color: var(--muted); }
   button.ghost:hover { background: var(--surface-2); color: var(--text); }
   button.sm { padding: 4px 10px; font-size: 12.5px; border-radius: 7px; }
-  button svg, .ico { width: 14px; height: 14px; flex-shrink: 0; display: inline-block; vertical-align: -2px; }
+  svg, button svg, .ico { width: 14px; height: 14px; flex-shrink: 0; display: inline-block; vertical-align: -2px; }
+  .empty-ico svg { width: 22px; height: 22px; }
+  .proj-group-chev svg { width: 13px; height: 13px; }
 
   input[type=text], input[type=password], textarea, select {
     width: 100%; border: 1px solid var(--border); border-radius: var(--radius-sm);
@@ -309,6 +311,24 @@ WEB_HTML = r"""<!DOCTYPE html>
   .search-wrap input { padding: 7px 10px 7px 31px; font-size: 12.5px; background: var(--bg-subtle); border-color: transparent; }
   .search-wrap input:focus { background: var(--surface); border-color: var(--primary); }
 
+  /* Project Overview Dashboard */
+  .overview-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin: 18px 0 22px; }
+  .stat-box { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .stat-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+  .stat-val { font-size: 20px; font-weight: 700; color: var(--text); letter-spacing: -.02em; }
+  .dir-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px; margin-top: 12px; }
+  .dir-tile {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 11px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface);
+    cursor: pointer; transition: all .14s ease;
+  }
+  .dir-tile:hover { border-color: var(--primary-badge); background: var(--primary-soft); }
+  .dir-tile-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .dir-tile-name { font-size: 13.5px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dir-tile-sub { font-size: 11.5px; color: var(--muted); }
+  .tree-branch { padding-left: 12px; }
+  .tree-branch.collapsed { display: none; }
+
   /* File tree */
   .file-tree { flex: 1; overflow-y: auto; padding: 8px 10px 24px; }
   .tree-dir {
@@ -375,7 +395,7 @@ WEB_HTML = r"""<!DOCTYPE html>
   .md code { font-family: var(--mono); font-size: 12.5px; background: var(--surface-2); border: 1px solid var(--border); padding: 1px 6px; border-radius: 5px; }
   .md pre { background: #0d1321; color: #e2e8f0; padding: 16px 18px; border-radius: 10px; overflow-x: auto; font-size: 12.5px; line-height: 1.6; border: 1px solid rgba(255,255,255,.08); }
   .md pre code { background: none; border: none; color: inherit; padding: 0; }
-  .md table { width: 100%; border-collapse: separate; border-spacing: 0; margin: 16px 0; font-size: 13px; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; }
+  .md table { width: 100%; border-collapse: separate; border-spacing: 0; margin: 16px 0; font-size: 13px; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; display: block; overflow-x: auto; }
   .md th, .md td { border-bottom: 1px solid var(--border); border-right: 1px solid var(--border); padding: 8px 12px; text-align: left; }
   .md th:last-child, .md td:last-child { border-right: none; }
   .md tr:last-child td { border-bottom: none; }
@@ -511,11 +531,12 @@ WEB_HTML = r"""<!DOCTYPE html>
         </div>
         <div id="proj-list" class="proj-list"></div>
       </div>
-      <div class="side-sec" style="padding:9px 14px">
-        <div class="search-wrap">
+      <div class="side-sec" style="padding:9px 14px;display:flex;gap:6px;align-items:center">
+        <div class="search-wrap" style="flex:1">
           <span id="search-ico-slot"></span>
           <input id="file-filter" type="text" placeholder="搜索当前项目文件...">
         </div>
+        <button class="sm ghost" id="toggle-tree-dirs-btn" title="展开或收起全部文件夹" style="flex-shrink:0">展开</button>
       </div>
       <div id="file-tree" class="file-tree"></div>
     </aside>
@@ -540,6 +561,7 @@ WEB_HTML = r"""<!DOCTYPE html>
       <div class="toolbar">
         <div class="filepath" id="cur-filepath">请选择左侧项目与文件</div>
         <div class="actions">
+          <button class="sm hidden" id="back-overview-btn">项目概览</button>
           <button class="sm" id="new-file-btn">+ 新建文档</button>
           <button class="sm" id="upload-btn">上传文件</button>
           <input id="upload-input" type="file" multiple class="hidden">
@@ -693,23 +715,23 @@ WEB_HTML = r"""<!DOCTYPE html>
 
 <script>
 const ICONS = {
-  files: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
-  history: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>',
-  logs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
-  key: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>',
-  chev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
-  folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>',
-  doc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>',
-  img: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>',
-  code: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
-  search: '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>',
-  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>',
-  copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>',
-  clock: '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
-  laptop: '<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg>',
-  sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
-  moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
-  sys: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
+  files: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+  history: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>',
+  logs: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+  key: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>',
+  chev: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+  folder: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>',
+  doc: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>',
+  img: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>',
+  code: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+  search: '<svg width="14" height="14" class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>',
+  edit: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>',
+  copy: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>',
+  clock: '<svg width="14" height="14" class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+  laptop: '<svg width="14" height="14" class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg>',
+  sun: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>',
+  moon: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>',
+  sys: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>',
 };
 
 const ACTION_LABELS = {
@@ -1110,7 +1132,7 @@ function saveCollapsedSet(key, set) {
   try { localStorage.setItem(key, JSON.stringify(Array.from(set))); } catch {}
 }
 const collapsedGroups = loadCollapsedSet('sp_collapsed_groups');
-const collapsedDirs = loadCollapsedSet('sp_collapsed_dirs');
+const expandedDirs = loadCollapsedSet('sp_expanded_dirs');
 let projPanelCollapsed = false;
 try { projPanelCollapsed = localStorage.getItem('sp_proj_panel_collapsed') === '1'; } catch {}
 
@@ -1310,10 +1332,98 @@ function renderProjects() {
   renderCurrentProjectBar();
 }
 
+function renderProjectOverview({updateHash = true} = {}) {
+  state.file = null;
+  state.editing = false;
+  renderTree();
+  const p = findProject(state.project);
+  const title = (p && p.display_name) || state.project || '';
+  const totalBytes = state.files.reduce((acc, f) => acc + (f.size || 0), 0);
+  $('cur-filepath').innerHTML = `${ICONS.folder} <span>${esc(title)} · 项目概览</span>`;
+  updateToolbar();
+  if (updateHash) syncRoute();
+
+  if (!state.files.length) {
+    $('viewer').innerHTML = `<div class="empty"><div class="empty-ico">${ICONS.doc}</div><div>当前项目没有文件，可点击「+ 新建文档」或「上传文件」</div></div>`;
+    return;
+  }
+
+  // Group top-level folders and root files for clean visual browsing
+  const topFolders = new Map();
+  const rootFiles = [];
+  for (const f of state.files) {
+    const slash = f.path.indexOf('/');
+    if (slash === -1) {
+      rootFiles.push(f);
+    } else {
+      const top = f.path.slice(0, slash);
+      const bucket = topFolders.get(top) || {count: 0, size: 0};
+      bucket.count += 1;
+      bucket.size += (f.size || 0);
+      topFolders.set(top, bucket);
+    }
+  }
+
+  let html = `<div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+      <div>
+        <h2 style="margin:0 0 6px;font-size:22px">${esc(title)}</h2>
+        <div class="meta">
+          <span class="group-chip">${esc((p && p.group_name) || '未分组')}</span>
+          <span style="font-family:var(--mono)">ID: ${esc(state.project)}</span>
+          ${p && p.description ? `<span>${esc(p.description)}</span>` : ''}
+        </div>
+      </div>
+    </div>
+    <div class="overview-grid">
+      <div class="stat-box"><div class="stat-label">文件总数</div><div class="stat-val">${state.files.length}</div></div>
+      <div class="stat-box"><div class="stat-label">项目总大小</div><div class="stat-val">${fmtSize(totalBytes)}</div></div>
+      <div class="stat-box"><div class="stat-label">最近同步时间</div><div class="stat-val" style="font-size:14px;padding-top:4px">${fmtTime(p && p.saved_at)}</div></div>
+    </div>`;
+
+  if (topFolders.size) {
+    html += `<h3 style="margin:8px 0 4px;font-size:14px;color:var(--muted)">目录导航（点击展开左侧对应目录）</h3><div class="dir-grid">`;
+    for (const [name, info] of Array.from(topFolders.entries()).sort((a, b) => a[0].localeCompare(b[0], 'zh-CN'))) {
+      html += `<div class="dir-tile" data-open-dir="${esc(name)}">
+        <div class="dir-tile-left">${ICONS.folder}<div style="min-width:0"><div class="dir-tile-name" title="${esc(name)}">${esc(name)}</div><div class="dir-tile-sub">${info.count} 文件 · ${fmtSize(info.size)}</div></div></div>
+      </div>`;
+    }
+    html += `</div>`;
+  }
+
+  if (rootFiles.length) {
+    html += `<h3 style="margin:22px 0 4px;font-size:14px;color:var(--muted)">根目录文件</h3><div class="dir-grid">`;
+    for (const f of rootFiles) {
+      html += `<div class="dir-tile" data-open-file="${esc(f.path)}">
+        <div class="dir-tile-left">${fileIcon(f.path)}<div style="min-width:0"><div class="dir-tile-name" title="${esc(f.path)}">${esc(f.path)}</div><div class="dir-tile-sub">${fmtSize(f.size)}</div></div></div>
+      </div>`;
+    }
+    html += `</div>`;
+  }
+
+  html += `</div>`;
+  $('viewer').innerHTML = html;
+  $('viewer').querySelectorAll('[data-open-dir]').forEach(tile => {
+    tile.onclick = () => {
+      const dir = tile.dataset.openDir;
+      expandedDirs.add(`${state.project}::${dir}`);
+      saveCollapsedSet('sp_expanded_dirs', expandedDirs);
+      renderTree();
+      const el = $('file-tree').querySelector(`[data-dir-path="${CSS.escape(dir)}"]`);
+      if (el) el.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+    };
+  });
+  $('viewer').querySelectorAll('[data-open-file]').forEach(tile => {
+    tile.onclick = () => openFile(tile.dataset.openFile);
+  });
+}
+
 async function selectProject(project, version = null, {preferredFile = null, updateHash = true} = {}) {
+  const switched = state.project !== project;
   state.project = project;
   state.version = version;
   state.editing = false;
+  if (switched && !preferredFile) state.file = null;
   renderProjects();
   const q = version ? `?version=${encodeURIComponent(version)}` : '';
   const data = await api(`/api/projects/${encodeURIComponent(project)}/files${q}`);
@@ -1326,56 +1436,88 @@ async function selectProject(project, version = null, {preferredFile = null, upd
     state.version = null;
     $('snapshot-banner').classList.add('hidden');
   }
-  renderTree();
-  const targetFile = preferredFile || state.file;
+  const targetFile = preferredFile;
   if (targetFile && state.files.some(f => f.path === targetFile)) {
+    // Auto-expand ancestor folders of the deep-linked file
+    const parts = targetFile.split('/').slice(0, -1);
+    let acc = '';
+    for (const part of parts) {
+      acc = acc ? `${acc}/${part}` : part;
+      expandedDirs.add(`${state.project}::${acc}`);
+    }
+    renderTree();
     await openFile(targetFile, {updateHash});
-  } else if (state.files.length) {
-    const firstMd = state.files.find(f => /handoff\.md$/i.test(f.path))
-      || state.files.find(f => f.path.toLowerCase().endsWith('.md'))
-      || state.files[0];
-    await openFile(firstMd.path, {updateHash});
   } else {
-    state.file = null;
-    $('cur-filepath').textContent = `${project}（空项目）`;
-    $('viewer').innerHTML = `<div class="empty"><div class="empty-ico">${ICONS.doc}</div><div>当前项目没有文件，可点击「+ 新建文档」或「上传文件」</div></div>`;
-    updateToolbar();
-    if (updateHash) syncRoute();
+    renderProjectOverview({updateHash});
   }
+}
+
+function buildNestedTree(files, kw) {
+  const root = {dirs: new Map(), files: []};
+  for (const f of files) {
+    if (kw && !f.path.toLowerCase().includes(kw)) continue;
+    const parts = f.path.split('/');
+    let node = root;
+    let prefix = '';
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix ? `${prefix}/${parts[i]}` : parts[i];
+      if (!node.dirs.has(parts[i])) node.dirs.set(parts[i], {name: parts[i], path: prefix, dirs: new Map(), files: []});
+      node = node.dirs.get(parts[i]);
+    }
+    node.files.push(f);
+  }
+  return root;
+}
+
+function countTreeFiles(node) {
+  let n = node.files.length;
+  for (const child of node.dirs.values()) n += countTreeFiles(child);
+  return n;
+}
+
+function collectAllDirPaths(node, out = []) {
+  for (const child of node.dirs.values()) {
+    out.push(child.path);
+    collectAllDirPaths(child, out);
+  }
+  return out;
 }
 
 function renderTree() {
   const kw = $('file-filter').value.trim().toLowerCase();
   const tree = $('file-tree');
   tree.innerHTML = '';
-  const groups = new Map();
-  for (const f of state.files) {
-    if (kw && !f.path.toLowerCase().includes(kw)) continue;
-    const idx = f.path.lastIndexOf('/');
-    const dir = idx === -1 ? '' : f.path.slice(0, idx);
-    if (!groups.has(dir)) groups.set(dir, []);
-    groups.get(dir).push(f);
+  const rootNode = buildNestedTree(state.files, kw);
+  const allDirs = collectAllDirPaths(rootNode);
+  const anyExpanded = allDirs.some(d => expandedDirs.has(`${state.project}::${d}`));
+  const toggleBtn = $('toggle-tree-dirs-btn');
+  if (toggleBtn) {
+    toggleBtn.classList.toggle('hidden', allDirs.length === 0);
+    toggleBtn.textContent = anyExpanded ? '收起' : '展开';
   }
-  for (const [dir, items] of groups.entries()) {
-    const dirKey = `${state.project}::${dir}`;
-    const isCollapsed = Boolean(dir) && !kw && collapsedDirs.has(dirKey);
-    let container = tree;
-    if (dir) {
+
+  const renderNode = (node, container, depth) => {
+    for (const child of Array.from(node.dirs.values()).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))) {
+      const key = `${state.project}::${child.path}`;
+      const isExpanded = Boolean(kw) || expandedDirs.has(key);
+      const total = countTreeFiles(child);
       const h = document.createElement('div');
-      h.className = 'tree-dir' + (isCollapsed ? ' collapsed' : '');
-      h.innerHTML = `<span class="proj-group-chev">${ICONS.chev}</span>${ICONS.folder}<span>${esc(dir)}</span><span class="badge" style="margin-left:auto">${items.length}</span>`;
+      h.className = 'tree-dir' + (isExpanded ? '' : ' collapsed');
+      h.dataset.dirPath = child.path;
+      h.innerHTML = `<span class="proj-group-chev">${ICONS.chev}</span>${ICONS.folder}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(child.path)}">${esc(child.name)}</span><span class="badge" style="margin-left:auto">${total}</span>`;
       h.onclick = () => {
-        if (collapsedDirs.has(dirKey)) collapsedDirs.delete(dirKey);
-        else collapsedDirs.add(dirKey);
-        saveCollapsedSet('sp_collapsed_dirs', collapsedDirs);
+        if (expandedDirs.has(key)) expandedDirs.delete(key);
+        else expandedDirs.add(key);
+        saveCollapsedSet('sp_expanded_dirs', expandedDirs);
         renderTree();
       };
-      tree.appendChild(h);
-      container = document.createElement('div');
-      container.className = 'tree-dir-files' + (isCollapsed ? ' collapsed' : '');
-      tree.appendChild(container);
+      container.appendChild(h);
+      const branch = document.createElement('div');
+      branch.className = 'tree-branch' + (isExpanded ? '' : ' collapsed');
+      renderNode(child, branch, depth + 1);
+      container.appendChild(branch);
     }
-    for (const f of items) {
+    for (const f of node.files.sort((a, b) => a.path.localeCompare(b.path, 'zh-CN'))) {
       const name = f.path.includes('/') ? f.path.slice(f.path.lastIndexOf('/') + 1) : f.path;
       const el = document.createElement('div');
       el.className = 'tree-file' + (f.path === state.file ? ' active' : '');
@@ -1383,9 +1525,22 @@ function renderTree() {
       el.onclick = () => openFile(f.path);
       container.appendChild(el);
     }
-  }
+  };
+  renderNode(rootNode, tree, 0);
 }
 $('file-filter').addEventListener('input', renderTree);
+$('toggle-tree-dirs-btn').addEventListener('click', () => {
+  const allDirs = collectAllDirPaths(buildNestedTree(state.files, ''));
+  const anyExpanded = allDirs.some(d => expandedDirs.has(`${state.project}::${d}`));
+  for (const d of allDirs) {
+    const key = `${state.project}::${d}`;
+    if (anyExpanded) expandedDirs.delete(key);
+    else expandedDirs.add(key);
+  }
+  saveCollapsedSet('sp_expanded_dirs', expandedDirs);
+  renderTree();
+});
+$('back-overview-btn').addEventListener('click', () => renderProjectOverview());
 
 function isTextFile(path) {
   return /\.(md|markdown|txt|json|yaml|yml|toml|py|js|ts|tsx|jsx|html|htm|css|scss|sh|ps1|csv|xml|svg|ini|conf|log)$/i.test(path);
@@ -1400,6 +1555,7 @@ function updateToolbar() {
   const size = info && typeof info.size === 'number' ? info.size : 0;
   const inSnap = Boolean(state.version);
   const editable = hasFile && !inSnap && isTextFile(state.file) && size <= WEB_TEXT_MAX;
+  $('back-overview-btn').classList.toggle('hidden', !hasFile || state.editing);
   $('new-file-btn').classList.toggle('hidden', !state.project || inSnap || state.editing);
   $('upload-btn').classList.toggle('hidden', !state.project || inSnap || state.editing);
   $('edit-btn').classList.toggle('hidden', !editable || state.editing);
