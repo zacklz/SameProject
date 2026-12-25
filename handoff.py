@@ -294,7 +294,7 @@ def validate_update(manifest, project, version, timestamp):
     if base is not None and (check_version(base) == version):
         raise ValueError("An update cannot name itself as its base.")
     entries = manifest["files"]
-    if not isinstance(entries, list) or not entries:
+    if not isinstance(entries, list) or (not entries and base is None):
         raise ValueError("The sync update has no file list.")
     files = []
     for entry in entries:

@@ -1,46 +1,365 @@
-"""Private HTTP service for storing immutable SameProject handoffs."""
+"""Private HTTP service and Web Console for SameProject handoffs and continuous sync."""
 
+from collections import defaultdict
 import hmac
 import io
 import json
+import mimetypes
 import os
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
+import time
 
-from flask import Flask, abort, request, send_file
+from flask import Flask, Response, abort, make_response, request, send_file
 from waitress import serve
 
 from handoff import (
-    check_version, file_digest, id_string, latest_version, project_directory, slug, validate_manifest,
+    check_version, file_digest, id_string, latest_version, project_directory, relative_path, slug, validate_manifest,
 )
 from sync_index import SyncIndex, check_sha256
 from sync_transport import MAX_BYTES, MAX_FILES, MAX_MANIFEST_BYTES, access_token, copy_limited, pack_bundle, verify_bundle
+from web_ui import WEB_HTML
 
 
-def create_app(data, token):
+LOGIN_WINDOW_SECONDS = 300
+MAX_LOGIN_FAILURES = 10
+
+
+def create_app(data, token=None, *, web_user=None, web_password=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_BYTES
     projects = data / "projects"
     projects.mkdir(mode=0o700, parents=True, exist_ok=True)
     index = SyncIndex(data / "sync")
-    authorization = f"Bearer {token}".encode()
+    master_auth = f"Bearer {token}".encode() if token else None
+    web_user = (web_user if web_user is not None else os.environ.get("SAMEPROJECT_WEB_USER", "")).strip()
+    web_password = web_password if web_password is not None else os.environ.get("SAMEPROJECT_WEB_PASSWORD", "")
+    password_auth_enabled = bool(web_user and web_password)
+    if not master_auth and not password_auth_enabled:
+        raise ValueError("Configure SAMEPROJECT_TOKEN or SAMEPROJECT_WEB_USER/SAMEPROJECT_WEB_PASSWORD.")
+    login_failures = defaultdict(list)
+
+    def client_ip():
+        forwarded = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        return forwarded or request.remote_addr or "unknown"
+
+    def rate_limited(ip):
+        now_ts = time.monotonic()
+        recent = [ts for ts in login_failures[ip] if now_ts - ts < LOGIN_WINDOW_SECONDS]
+        login_failures[ip] = recent
+        return len(recent) >= MAX_LOGIN_FAILURES
+
+    def verify_credentials(payload):
+        if not isinstance(payload, dict):
+            return None
+        if password_auth_enabled:
+            user = str(payload.get("username", "")).strip()
+            pwd = str(payload.get("password", ""))
+            if hmac.compare_digest(user.encode(), web_user.encode()) and hmac.compare_digest(pwd.encode(), web_password.encode()):
+                return web_user
+            return None
+        raw_tok = str(payload.get("token", ""))
+        if master_auth and hmac.compare_digest(f"Bearer {raw_tok}".encode(), master_auth):
+            return "admin"
+        return None
+
+    def current_session_user():
+        raw = request.cookies.get("sp_session", "")
+        return index.verify_session(raw) if raw else None
+
+    def valid_bearer():
+        header = request.headers.get("Authorization", "")
+        if not header.startswith("Bearer "):
+            return False
+        if master_auth and hmac.compare_digest(header.encode(), master_auth):
+            return True
+        return index.verify_device_token(header[7:]) is not None
 
     @app.before_request
     def check_auth():
-        if request.path != "/healthz":
-            if not hmac.compare_digest(request.headers.get("Authorization", "").encode(), authorization):
-                return {"error": "Unauthorized"}, 401, {"WWW-Authenticate": "Bearer"}
-        return None
+        public = {"/healthz", "/", "/api/auth/status", "/api/auth/login", "/api/auth/logout", "/api/auth/token"}
+        if request.path in public:
+            return None
+        if valid_bearer():
+            return None
+        if request.path.startswith("/api/"):
+            user = current_session_user()
+            if user is not None:
+                if request.method not in {"GET", "HEAD", "OPTIONS"}:
+                    if request.headers.get("X-Requested-With") != "sameproject-web":
+                        return {"error": "Missing CSRF header"}, 403
+                return None
+            return {"error": "Unauthorized"}, 401
+        return {"error": "Unauthorized"}, 401, {"WWW-Authenticate": "Bearer"}
 
     @app.after_request
     def disable_caching(response):
         response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        if request.path == "/":
+            response.headers["X-Frame-Options"] = "SAMEORIGIN"
         return response
 
     @app.get("/healthz")
     def health():
         return {"status": "ok"}
 
+    @app.get("/")
+    def web_console():
+        return Response(WEB_HTML, mimetype="text/html; charset=utf-8")
+
+    @app.get("/api/auth/status")
+    def auth_status():
+        user = current_session_user()
+        return {
+            "authenticated": user is not None,
+            "user": user,
+            "mode": "password" if password_auth_enabled else "token",
+        }
+
+    @app.post("/api/auth/login")
+    def auth_login():
+        ip = client_ip()
+        if rate_limited(ip):
+            return {"error": "登录失败次数过多，请 5 分钟后再试"}, 429
+        payload = request.get_json(silent=True)
+        user = verify_credentials(payload)
+        if user is None:
+            login_failures[ip].append(time.monotonic())
+            return {"error": "账号或密码错误" if password_auth_enabled else "令牌无效"}, 401
+        login_failures.pop(ip, None)
+        sid = index.create_session(user)
+        resp = make_response({"authenticated": True, "user": user})
+        is_https = request.is_secure or request.headers.get("X-Forwarded-Proto", "").lower() == "https"
+        resp.set_cookie(
+            "sp_session", sid, max_age=30 * 86400, httponly=True, samesite="Strict", secure=is_https, path="/",
+        )
+        return resp
+
+    @app.post("/api/auth/logout")
+    def auth_logout():
+        index.delete_session(request.cookies.get("sp_session", ""))
+        resp = make_response({"authenticated": False})
+        resp.delete_cookie("sp_session", path="/")
+        return resp
+
+    @app.post("/api/auth/token")
+    def auth_issue_cli_token():
+        ip = client_ip()
+        if rate_limited(ip):
+            return {"error": "Too many failed login attempts. Try again later."}, 429
+        payload = request.get_json(silent=True)
+        user = verify_credentials(payload)
+        if user is None:
+            login_failures[ip].append(time.monotonic())
+            return {"error": "Invalid credentials."}, 401
+        login_failures.pop(ip, None)
+        label = str(payload.get("label", "")).strip() or "CLI 设备"
+        device_id = payload.get("device_id")
+        if device_id is not None:
+            try:
+                device_id = id_string(device_id)
+            except ValueError:
+                abort(400)
+        issued = index.create_device_token(label, device_id=device_id)
+        return issued, 201
+
+    # --- Web Console APIs ---
+    @app.get("/api/projects")
+    def api_projects():
+        return {"projects": index.list_projects()}
+
+    @app.get("/api/projects/<project>/files")
+    def api_project_files(project):
+        try:
+            slug(project)
+            version = request.args.get("version")
+            if version:
+                check_version(version)
+        except ValueError:
+            abort(400)
+        head = index.head(project)
+        target_version = version or (head["version"] if head else None)
+        if target_version is None:
+            return {"project": project, "head": None, "version": None, "files": []}
+        manifest = index.manifest(project, target_version)
+        if manifest is None:
+            abort(404)
+        files = [{
+            "path": item["path"],
+            "sha256": item["sha256"],
+            "size": index.file_size(project, target_version, item["path"], item["sha256"]),
+        } for item in manifest["files"]]
+        return {"project": project, "head": head["version"] if head else None, "version": target_version, "files": files}
+
+    @app.get("/api/projects/<project>/raw")
+    def api_project_raw(project):
+        try:
+            slug(project)
+            rel = relative_path(request.args.get("path", ""), portable=True).as_posix()
+            version = request.args.get("version")
+            if version:
+                check_version(version)
+        except ValueError:
+            abort(400)
+        head = index.head(project)
+        target_version = version or (head["version"] if head else None)
+        if target_version is None:
+            abort(404)
+        data_bytes, _ = index.read_version_file(project, target_version, rel)
+        if data_bytes is None:
+            abort(404)
+        download = request.args.get("download") == "1"
+        mime, _ = mimetypes.guess_type(rel)
+        if rel.lower().endswith((".md", ".markdown")):
+            mime = "text/plain; charset=utf-8"
+        elif rel.lower().endswith((".html", ".htm")):
+            mime = "text/plain; charset=utf-8" if not download else "text/html"
+        elif mime is None:
+            mime = "application/octet-stream"
+        return send_file(
+            io.BytesIO(data_bytes), mimetype=mime, as_attachment=download,
+            download_name=PurePosixPath(rel).name, conditional=False,
+        )
+
+    @app.put("/api/projects/<project>/file")
+    def api_put_file(project):
+        try:
+            slug(project)
+            payload = request.get_json(silent=True) or {}
+            rel = relative_path(str(payload.get("path", "")), portable=True).as_posix()
+            content = payload.get("content")
+            if not isinstance(content, str):
+                abort(400)
+            raw_bytes = content.encode("utf-8")
+            if len(raw_bytes) > MAX_BYTES:
+                abort(413)
+        except ValueError as error:
+            return {"error": str(error)}, 400
+        try:
+            return index.commit_web_change(project, put_files={rel: raw_bytes}, action="web-edit")
+        except ValueError as error:
+            return {"error": str(error)}, 400
+
+    @app.post("/api/projects/<project>/upload")
+    def api_upload_files(project):
+        try:
+            slug(project)
+        except ValueError:
+            abort(400)
+        uploaded = request.files.getlist("file")
+        if not uploaded:
+            return {"error": "No files uploaded."}, 400
+        put_files = {}
+        try:
+            for item in uploaded:
+                rel = relative_path(item.filename or "", portable=True).as_posix()
+                raw_bytes = item.read(MAX_BYTES + 1)
+                if len(raw_bytes) > MAX_BYTES:
+                    abort(413)
+                put_files[rel] = raw_bytes
+        except ValueError as error:
+            return {"error": str(error)}, 400
+        try:
+            return index.commit_web_change(project, put_files=put_files, action="web-upload")
+        except ValueError as error:
+            return {"error": str(error)}, 400
+
+    @app.post("/api/projects/<project>/rename")
+    def api_rename_file(project):
+        try:
+            slug(project)
+            payload = request.get_json(silent=True) or {}
+            src = relative_path(str(payload.get("source", "")), portable=True).as_posix()
+            dst = relative_path(str(payload.get("target", "")), portable=True).as_posix()
+        except ValueError as error:
+            return {"error": str(error)}, 400
+        try:
+            return index.commit_web_change(project, rename_pair=(src, dst), action="web-rename")
+        except ValueError as error:
+            return {"error": str(error)}, 400
+
+    @app.delete("/api/projects/<project>/file")
+    def api_delete_file(project):
+        try:
+            slug(project)
+            rel = relative_path(request.args.get("path", ""), portable=True).as_posix()
+        except ValueError as error:
+            return {"error": str(error)}, 400
+        try:
+            return index.commit_web_change(project, delete_paths=[rel], action="web-delete")
+        except ValueError as error:
+            return {"error": str(error)}, 400
+
+    @app.get("/api/projects/<project>/history")
+    def api_project_history(project):
+        try:
+            slug(project)
+            limit = min(max(int(request.args.get("limit", 50)), 1), 200)
+        except ValueError:
+            abort(400)
+        return {"project": project, "history": index.history(project, limit=limit)}
+
+    @app.post("/api/projects/<project>/restore")
+    def api_restore(project):
+        try:
+            slug(project)
+            payload = request.get_json(silent=True) or {}
+            version = check_version(payload.get("version"))
+            target_file = payload.get("file")
+            if target_file is not None:
+                target_file = relative_path(str(target_file), portable=True).as_posix()
+        except ValueError as error:
+            return {"error": str(error)}, 400
+        return index.commit_web_change(
+            project, restore_version=version, restore_file=target_file, action="web-restore",
+        )
+
+    @app.get("/api/events")
+    def api_events():
+        project = request.args.get("project")
+        try:
+            if project:
+                slug(project)
+            limit = min(max(int(request.args.get("limit", 100)), 1), 300)
+        except ValueError:
+            abort(400)
+        return {"events": index.list_events(project=project, limit=limit)}
+
+    @app.post("/api/devices/label")
+    def api_device_label():
+        payload = request.get_json(silent=True) or {}
+        try:
+            device_id = id_string(payload.get("device_id"))
+            label = str(payload.get("label", ""))
+            return index.set_device_label(device_id, label)
+        except ValueError as error:
+            return {"error": str(error)}, 400
+
+    @app.get("/api/tokens")
+    def api_list_tokens():
+        return {"tokens": index.list_device_tokens()}
+
+    @app.post("/api/tokens")
+    def api_create_token():
+        payload = request.get_json(silent=True) or {}
+        label = str(payload.get("label", "")).strip() or "未命名设备"
+        return index.create_device_token(label), 201
+
+    @app.post("/api/tokens/<token_id>/rotate")
+    def api_rotate_token(token_id):
+        rotated = index.rotate_device_token(token_id)
+        if rotated is None:
+            abort(404)
+        return rotated
+
+    @app.delete("/api/tokens/<token_id>")
+    def api_revoke_token(token_id):
+        if not index.revoke_device_token(token_id):
+            abort(404)
+        return {"revoked": token_id}
+
+    # --- Sync Protocol v2 & v1 Endpoints ---
     def receive(incoming, project, version=None, *, format=1):
         if request.mimetype != "application/zip":
             abort(415)
@@ -71,6 +390,30 @@ def create_app(data, token):
         except ValueError:
             abort(400)
         return {"head": index.head(project)}
+
+    @app.get("/v2/projects/<project>/history")
+    def sync_history(project):
+        try:
+            slug(project)
+            limit = min(max(int(request.args.get("limit", 30)), 1), 200)
+        except ValueError:
+            abort(400)
+        return {"project": project, "history": index.history(project, limit=limit)}
+
+    @app.post("/v2/projects/<project>/restore")
+    def sync_restore(project):
+        try:
+            slug(project)
+            payload = request.get_json(silent=True) or {}
+            version = check_version(payload.get("version"))
+            target_file = payload.get("file")
+            if target_file is not None:
+                target_file = relative_path(str(target_file), portable=True).as_posix()
+        except ValueError as error:
+            return {"error": str(error)}, 400
+        return index.commit_web_change(
+            project, restore_version=version, restore_file=target_file, action="restore",
+        )
 
     @app.get("/v2/projects/<project>/manifests/<version>")
     def sync_manifest(project, version):
@@ -256,6 +599,7 @@ def create_app(data, token):
 
 
 if __name__ == "__main__":
-    token = access_token()
+    raw_token = os.environ.get("SAMEPROJECT_TOKEN", "")
+    token = access_token() if raw_token else None
     app = create_app(Path(os.environ.get("SAMEPROJECT_DATA", "/data")), token)
     serve(app, host="0.0.0.0", port=8741, max_request_body_size=MAX_BYTES)

@@ -9,7 +9,7 @@ import sys
 
 import handoff
 import sync_transport
-from sync_client import SyncClient, join, list_registered, register, remote_projects
+from sync_client import SyncClient, join, list_registered, login_cli, logout_cli, register, remote_projects
 from sync_watcher import run_agent, watch
 from workspace_merge import MergeConflict, merge
 
@@ -90,6 +90,9 @@ def main():
         ("sync", "Run one continuous-sync cycle"),
         ("watch", "Watch the registered workspace for changes"),
         ("status", "Read local sync status"),
+        ("history", "List historical snapshots for a project"),
+        ("restore", "Restore a project or file from a historical snapshot"),
+        ("trash", "List locally trashed files (30-day retention)"),
         ("resolve", "Publish manually resolved files for an outbound conflict"),
         ("run", "Sync before and after a foreground harness"),
     ):
@@ -114,6 +117,15 @@ def main():
             ))
         elif name == "status":
             action.set_defaults(action=lambda args: SyncClient(args).status())
+        elif name == "history":
+            action.add_argument("--limit", type=int, default=30)
+            action.set_defaults(action=lambda args: SyncClient(args).history(limit=args.limit))
+        elif name == "restore":
+            action.add_argument("--version", required=True)
+            action.add_argument("--file")
+            action.set_defaults(action=lambda args: SyncClient(args).restore_snapshot(args.version, args.file))
+        elif name == "trash":
+            action.set_defaults(action=lambda args: SyncClient(args).list_trash())
         elif name == "resolve":
             action.add_argument("--against", required=True)
             action.add_argument("--file", action="append", required=True)
@@ -126,12 +138,27 @@ def main():
         else:
             action.set_defaults(action=lambda args: SyncClient(args).sync())
 
+    login_parser = commands.add_parser("login", help="Sign in with username/password and store a device token")
+    login_parser.add_argument("--server")
+    login_parser.add_argument("--user")
+    login_parser.add_argument("--label", help="Friendly label for this device (e.g. MacMini, Office-PC)")
+    login_parser.add_argument("--state", type=Path, default=Path.home() / ".sameproject")
+    login_parser.add_argument("--allow-http", action="store_true")
+    login_parser.set_defaults(action=login_cli)
+
+    logout_parser = commands.add_parser("logout", help="Remove locally stored credentials for a server")
+    logout_parser.add_argument("--server")
+    logout_parser.add_argument("--state", type=Path, default=Path.home() / ".sameproject")
+    logout_parser.add_argument("--allow-http", action="store_true")
+    logout_parser.set_defaults(action=logout_cli)
+
     list_parser = commands.add_parser("list", help="List locally registered sync projects")
     list_parser.add_argument("--state", type=Path, default=Path.home() / ".sameproject")
     list_parser.set_defaults(action=list_registered)
 
     projects_parser = commands.add_parser("projects", help="List projects available on the sync server")
     projects_parser.add_argument("--server")
+    projects_parser.add_argument("--state", type=Path, default=Path.home() / ".sameproject")
     projects_parser.add_argument("--allow-http", action="store_true")
     projects_parser.set_defaults(action=remote_projects)
 

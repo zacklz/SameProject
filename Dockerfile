@@ -12,7 +12,7 @@ RUN pip install --no-cache-dir -r requirements-server.txt \
     && mkdir -m 700 /data /data/projects \
     && chown -R 10001:10001 /data
 
-COPY workspace_fs.py handoff.py sync_transport.py sync_index.py sync_server.py .
+COPY workspace_fs.py handoff.py sync_transport.py sync_index.py web_ui.py sync_server.py .
 USER 10001:10001
 EXPOSE 8741
 VOLUME ["/data"]

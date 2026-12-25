@@ -3,9 +3,11 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from fnmatch import fnmatch
+from getpass import getpass
 import json
 import os
 from pathlib import Path
+import socket
 import stat
 import sys
 from tempfile import TemporaryDirectory
@@ -18,10 +20,11 @@ from handoff import (
 )
 from sync_merge import checksum, merge_trees, record_sync_conflicts
 from sync_transport import (
-    MAX_BYTES, MAX_FILES, HeadAdvanced, RemoteUnavailable, SyncRemote, list_remote_projects, pack_bundle, server_origin,
+    MAX_BYTES, MAX_FILES, HeadAdvanced, RemoteUnavailable, SyncRemote, list_remote_projects, login_with_credentials,
+    pack_bundle, server_origin,
 )
 from sync_workspace import (
-    MAX_WORKSPACE_BYTES, journal_path, prepare, read_file, read_workspace, recover, sync_write,
+    MAX_WORKSPACE_BYTES, TRASH_RETENTION_DAYS, journal_path, prepare, read_file, read_workspace, recover, sync_write,
 )
 from workspace_fs import entry_stat, rename_new, sync_directory, workspace_lock, workspace_path
 from workspace_merge import MergeConflict, destination_entry, workspace_identity
@@ -162,7 +165,7 @@ def register(args):
             stage = Path(temporary)
             write_json(stage / "binding.json", binding)
             write_json(stage / "state.json", {"observed": {}, "queue": [], "head": None})
-            for name in ("content", "outbox", "conflicts"):
+            for name in ("content", "outbox", "conflicts", "trash"):
                 private_directory(stage / name)
             sync_directory(stage)
             rename_new(stage, directory)
@@ -205,13 +208,62 @@ def list_registered(args):
 
 def remote_projects(args):
     origin = server_origin(args.server or os.environ.get("SAMEPROJECT_SERVER", ""), args.allow_http)
-    return {"server": origin, "projects": list_remote_projects(origin, args.allow_http)}
+    state_root = workspace_path(args.state.expanduser()) if getattr(args, "state", None) else None
+    return {"server": origin, "projects": list_remote_projects(origin, args.allow_http, state_root=state_root)}
+
+
+def ensure_device_id(state_root):
+    private_directory(state_root)
+    device_file = state_root / "device.json"
+    if entry_stat(device_file) is None:
+        write_json(device_file, {"device_id": uuid4().hex})
+    return id_string(read_json(device_file)["device_id"])
+
+
+def login_cli(args):
+    origin = server_origin(args.server or os.environ.get("SAMEPROJECT_SERVER", ""), args.allow_http)
+    state_root = workspace_path(args.state.expanduser())
+    device_id = ensure_device_id(state_root)
+    username = (getattr(args, "user", None) or "").strip() or input("Username: ").strip()
+    password = getattr(args, "password", None)
+    if password is None:
+        password = getpass("Password: ")
+    label = (getattr(args, "label", None) or "").strip() or socket.gethostname()
+    issued = login_with_credentials(
+        origin, username, password, label=label, device_id=device_id, allow_http=args.allow_http,
+    )
+    cred_file = state_root / "credentials.json"
+    creds = read_json(cred_file) if entry_stat(cred_file) is not None else {}
+    creds[origin] = {
+        "token": issued["token"], "token_id": issued["token_id"],
+        "label": issued["label"], "created_at": issued["created_at"],
+    }
+    write_json(cred_file, creds)
+    if os.name != "nt":
+        os.chmod(cred_file, 0o600)
+    return {
+        "status": "logged_in", "server": origin, "token_id": issued["token_id"],
+        "label": issued["label"], "credentials_file": str(cred_file),
+    }
+
+
+def logout_cli(args):
+    origin = server_origin(args.server or os.environ.get("SAMEPROJECT_SERVER", ""), args.allow_http)
+    state_root = workspace_path(args.state.expanduser())
+    cred_file = state_root / "credentials.json"
+    if entry_stat(cred_file) is None:
+        return {"status": "logged_out", "server": origin, "removed": False}
+    creds = read_json(cred_file)
+    removed = creds.pop(origin, None) is not None
+    write_json(cred_file, creds)
+    return {"status": "logged_out", "server": origin, "removed": removed}
 
 
 class SyncClient:
     def __init__(self, args):
         self.project = slug(args.project)
         root = workspace_path(args.state.expanduser())
+        self.state_root = root
         self.directory = root / "projects" / self.project
         entry_stat(root)
         entry_stat(root / "projects")
@@ -236,9 +288,12 @@ class SyncClient:
         self.content = self.directory / "content"
         self.outbox = self.directory / "outbox"
         self.conflicts = self.directory / "conflicts"
+        self.trash = self.directory / "trash"
+        self.trash_days = int(binding.get("trash_days", TRASH_RETENTION_DAYS))
         entry_stat(self.content)
         entry_stat(self.outbox)
         private_directory(self.conflicts)
+        private_directory(self.trash)
         self.state = {}
 
     def ignore_patterns(self):
@@ -576,9 +631,10 @@ class SyncClient:
         need_merge = []
         for name in sorted(base_map.keys() | local_map.keys() | remote_map.keys()):
             b, l, r = base_map.get(name), local_map.get(name), remote_map.get(name)
-            if b is not None and (l is None or r is None):
-                need_merge.append(name)
-            elif l == r or b == r:
+            if l == r:
+                if l is not None:
+                    merged[name] = l
+            elif b == r:
                 if l is not None:
                     merged[name] = l
             elif b == l:
@@ -706,7 +762,7 @@ class SyncClient:
                             self.workspace, self.project, conflicts, base_b, local_b, remote_b,
                             head=head["version"] if head else None, conflict_root=self.conflicts,
                         )
-                    desired = {**remote_all, **merged}
+                    desired = {**{k: v for k, v in remote_all.items() if k not in remote_selection}, **merged}
                     if desired == remote_all:
                         break
                     # Only download untouched remote blobs if we will have to fall back to a legacy ZIP.
@@ -759,14 +815,28 @@ class SyncClient:
             _, blocking_conflicts = merge_trees(base, first_after, remote)
             _, net_conflicts = merge_trees(base, queued, remote)
             conflicts = set(blocking_conflicts) | set(net_conflicts)
-            if chosen != conflicts or not chosen or not chosen.issubset(actual):
+            if chosen != conflicts or not chosen:
                 raise ValueError("Provide --file for each conflicting path, with resolved contents in the workspace.")
+            for path in chosen:
+                reason = blocking_conflicts.get(path) or net_conflicts.get(path)
+                if path not in actual and reason != "delete-modify-conflict":
+                    raise ValueError("Provide --file for each conflicting path, with resolved contents in the workspace.")
             if any(actual.get(path) != queued.get(path) for path in all_paths - chosen):
                 raise ValueError("Other workspace files changed. Run sync to record those edits before resolving.")
-            merged, unresolved = merge_trees(base, {**queued, **{path: actual[path] for path in chosen}}, remote)
+            resolved_local = dict(queued)
+            for path in chosen:
+                if path in actual:
+                    resolved_local[path] = actual[path]
+                else:
+                    resolved_local.pop(path, None)
+            merged, unresolved = merge_trees(base, resolved_local, remote)
             if not set(unresolved).issubset(chosen):
                 raise ValueError("Additional conflicts must be reviewed before resolving.")
-            merged.update({path: actual[path] for path in chosen})
+            for path in chosen:
+                if path in actual:
+                    merged[path] = actual[path]
+                else:
+                    merged.pop(path, None)
             # Retain all earlier queue entries and immutable content for manual recovery.
             write_json(self.outbox / f"resolution-{uuid4().hex}.json", {"against": against, "queue": queue})
             self.state["queue"] = [{"before": self.remember(remote), "after": self.remember(merged), "attempt": None}]
@@ -774,11 +844,41 @@ class SyncClient:
             self.save_state()
         return self.sync()
 
+    def history(self, limit=30):
+        return {"project": self.project, "history": self.remote.history(limit=limit)}
+
+    def restore_snapshot(self, version, file_path=None):
+        receipt = self.remote.restore(version, file_path)
+        synced = self.sync()
+        return {**synced, "restored_from": version, "restored_file": file_path, "receipt": receipt}
+
+    def list_trash(self):
+        items = []
+        if entry_stat(self.trash) is not None:
+            for day_dir in sorted(self.trash.iterdir(), reverse=True):
+                if not day_dir.is_dir():
+                    continue
+                for batch_dir in sorted(day_dir.iterdir(), reverse=True):
+                    if not batch_dir.is_dir():
+                        continue
+                    for entry in sorted(batch_dir.rglob("*")):
+                        if entry.is_file() and not entry.is_symlink():
+                            items.append({
+                                "date": day_dir.name,
+                                "path": entry.relative_to(batch_dir).as_posix(),
+                                "size": entry.stat().st_size,
+                                "trash_file": str(entry),
+                            })
+        return {"project": self.project, "retention_days": self.trash_days, "trash": items}
+
     def sync(self):
         with workspace_lock(self.workspace):
             self.state = read_json(self.directory / "state.json")
             try:
-                recovered = recover(self.workspace, self.binding, self.project, self.apply)
+                recovered = recover(
+                    self.workspace, self.binding, self.project, self.apply,
+                    trash_dir=self.trash, trash_days=self.trash_days,
+                )
                 local_hashes, local_loaded = self.capture()
                 self.drain()
                 head = self.remote.head()
@@ -807,10 +907,13 @@ class SyncClient:
                             self.workspace, self.project, conflicts, base_b, local_b, remote_b,
                             head=version, conflict_root=self.conflicts,
                         )
-                    changed_names = [name for name, digest in desired.items() if local_hashes.get(name) != digest]
+                    changed_names = [
+                        name for name in sorted(set(local_hashes) | set(desired))
+                        if local_hashes.get(name) != desired.get(name)
+                    ]
                     if changed_names:
-                        needed_digests = [desired[name] for name in changed_names]
-                        if used_manifest and not self.ensure_remote_blobs(needed_digests, head):
+                        needed_digests = [desired[name] for name in changed_names if name in desired]
+                        if needed_digests and used_manifest and not self.ensure_remote_blobs(needed_digests, head):
                             self.remember(self._remote_tree_zip(head))
                         previous_subset = {}
                         desired_subset = {}
@@ -818,11 +921,14 @@ class SyncClient:
                             rel = relative_path(name, portable=True)
                             if name in local_hashes:
                                 previous_subset[rel] = local_loaded.get(rel) or read_file(self.workspace / rel, MAX_BYTES)
-                            desired_subset[rel] = read_file(self.blob(desired[name]), MAX_BYTES)
+                            if name in desired:
+                                desired_subset[rel] = read_file(self.blob(desired[name]), MAX_BYTES)
                         prepare(self.workspace, self.binding, self.project,
                                 previous_subset, desired_subset, remote, version)
-                        recover(self.workspace, self.binding, self.project, self.apply)
-                        # Invalidate stat cache for files updated in place so next scan captures fresh mtimes.
+                        recover(
+                            self.workspace, self.binding, self.project, self.apply,
+                            trash_dir=self.trash, trash_days=self.trash_days,
+                        )
                         cache = self.state.get("stat_cache", {})
                         for name in changed_names:
                             cache.pop(name, None)

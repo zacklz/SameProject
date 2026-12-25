@@ -2,6 +2,21 @@
 
 持续同步使用 SameProject v2 服务，支持按文件内容哈希（blob）去重增量传输、目录自动发现与一键接入。已有 `save`、`open`、`push` 和 v1 交接包仍可使用。
 
+## Web 控制台与账密登录
+
+部署服务时配置 `SAMEPROJECT_WEB_USER` 与 `SAMEPROJECT_WEB_PASSWORD` 后，直接用浏览器访问服务地址即可通过账密登录内置 Web 控制台：
+
+- **文件浏览与阅读**：浏览项目文件树、渲染 Markdown（含相对路径内嵌图片）、预览图片/PDF/代码、下载文件。
+- **在线管理**：新建或在线编辑 Markdown（保存即提交新版本并同步到各设备）、上传文件、重命名、安全删除。
+- **历史快照与一键回滚**：查看每次同步的设备来源与变更摘要（新增/修改/重命名/删除），预览任意历史版本并一键恢复整项目或单个文件。
+- **同步日志与设备令牌**：查看全站同步日志；可为每台设备手动签发、一键更换（立即吊销旧令牌）或吊销独立令牌。
+
+客户端支持直接用账密登录自动保存设备令牌，无需再手动配置 `SAMEPROJECT_TOKEN` 环境变量：
+
+~~~bash
+python3 sameproject.py login --server https://sync.example.com --label "家里Mac"
+~~~
+
 ## 绑定项目
 
 ### 方式一：目录模式（推荐，多文件/含图片项目）
@@ -42,6 +57,8 @@ python3 sameproject.py sync --project demo
 - `run --project demo -- codex` 在本机项目目录启动前台 harness，开始前先同步，退出时保存。离线时可以继续使用已有文件，待发内容保留在 outbox。AGY 可以替换为已安装的 CLI 命令。
 - WorkBuddy 桌面端可用外部 `watch`。第一次启动项目会话前先跑一次 `sync` 或 `join`；切换设备时可以再次手动同步，随后在 WorkBuddy 打开已绑定的项目目录。
 - `status --project demo` 显示当前 head、模式、上次成功时间、待发数量和最近错误。
+- `history --project demo` 查看项目历史快照与每次变更摘要；`restore --project demo --version <版本号> [--file <路径>]` 恢复整项目或单个文件。
+- `trash --project demo` 查看本机 30 天安全回收站中的被删文件（过期自动清理，也可通过 `SAMEPROJECT_TRASH_DAYS` 调整天数）。
 - `list` 列出本机已绑定的全部项目；`projects --server https://sync.example.com` 列出服务端已有项目。每个本地命令都可以用 `--state` 指定单独的本机状态目录，默认 `~/.sameproject`。
 
 退出码 `0` 表示成功，`3` 表示冲突，`4` 表示需要重试且本地改动仍在工作区或 outbox，`1` 表示配置、权限、校验或文件系统错误。`watch` 遇到冲突时退出并显示报告，暂时断网时继续定时重试。

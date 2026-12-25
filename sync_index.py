@@ -1,18 +1,29 @@
-"""Transactional publication index for continuous-sync bundles and deduplicated blobs."""
+"""Transactional publication index for continuous-sync bundles, deduplicated blobs, auth, and audit history."""
 
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
+from pathlib import Path, PurePosixPath
 import re
+import secrets
 import sqlite3
 import stat
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+from zipfile import ZipFile
 
-from handoff import file_digest, manifest_hash, project_directory
+from handoff import (
+    check_workspace_paths, file_digest, manifest_hash, project_directory, relative_path, update_manifest,
+    validate_manifest,
+)
 from workspace_fs import entry_stat, sync_directory
 
 
 HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
 MAX_PROJECT_BYTES = 512 * 1024 * 1024
+WEB_DEVICE_ID = "00000000000000000000000000000001"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS updates (
@@ -28,13 +39,74 @@ CREATE TABLE IF NOT EXISTS project_blobs (
     project TEXT NOT NULL, sha256 TEXT NOT NULL,
     PRIMARY KEY (project, sha256)
 );
+CREATE TABLE IF NOT EXISTS device_tokens (
+    token_id TEXT PRIMARY KEY,
+    token_sha256 TEXT UNIQUE NOT NULL,
+    label TEXT NOT NULL,
+    device_id TEXT,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT
+);
+CREATE TABLE IF NOT EXISTS web_sessions (
+    session_id TEXT PRIMARY KEY,
+    session_sha256 TEXT UNIQUE NOT NULL,
+    username TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS device_labels (
+    device_id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project TEXT NOT NULL,
+    version TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sync_events_project ON sync_events(project, id DESC);
 """
+
+
+def now_utc():
+    return datetime.now(timezone.utc)
+
+
+def sha256_text(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def check_sha256(value):
     if not isinstance(value, str) or not HEX_SHA256.fullmatch(value):
         raise ValueError("Expected a 64-character lowercase SHA-256 hex digest.")
     return value
+
+
+def summarize_changes(old_files, new_files):
+    old_map = {item["path"]: item["sha256"] for item in old_files}
+    new_map = {item["path"]: item["sha256"] for item in new_files}
+    raw_added = {p: h for p, h in new_map.items() if p not in old_map}
+    raw_deleted = {p: h for p, h in old_map.items() if p not in new_map}
+    modified = sorted(p for p in old_map.keys() & new_map.keys() if old_map[p] != new_map[p])
+
+    # Pair deleted + added paths sharing identical SHA-256 as renames.
+    deleted_by_hash = {}
+    for p, h in sorted(raw_deleted.items()):
+        deleted_by_hash.setdefault(h, []).append(p)
+    renamed = []
+    added = []
+    for p, h in sorted(raw_added.items()):
+        bucket = deleted_by_hash.get(h)
+        if bucket:
+            renamed.append({"from": bucket.pop(0), "to": p})
+        else:
+            added.append(p)
+    deleted = sorted(p for paths in deleted_by_hash.values() for p in paths)
+    return {"added": added, "modified": modified, "deleted": deleted, "renamed": renamed}
 
 
 class SyncIndex:
@@ -144,6 +216,20 @@ class SyncIndex:
             sync_directory(self.blobs)
         return created
 
+    def store_blob_bytes(self, data):
+        digest = hashlib.sha256(data).hexdigest()
+        target = self.blob_path(digest)
+        if entry_stat(target) is not None:
+            return digest
+        with TemporaryDirectory(prefix=".blob-", dir=self.blobs) as stage:
+            staged = Path(stage) / "blob"
+            with staged.open("xb") as out:
+                out.write(data)
+                out.flush()
+                os.fsync(out.fileno())
+            self.store_blob(digest, staged)
+        return digest
+
     def project_blob(self, project, digest):
         digest = check_sha256(digest)
         with closing(self.connect()) as db:
@@ -155,7 +241,68 @@ class SyncIndex:
         info = entry_stat(path)
         return path if info is not None and stat.S_ISREG(info.st_mode) else None
 
-    def publish_blobs(self, manifest):
+    def read_version_file(self, project, version, rel_path):
+        manifest = self.manifest(project, version)
+        if manifest is None:
+            return None, None
+        entry = next((item for item in manifest["files"] if item["path"] == rel_path), None)
+        if entry is None:
+            return None, None
+        digest = entry["sha256"]
+        blob = self.blob_path(digest)
+        info = entry_stat(blob)
+        if info is not None and stat.S_ISREG(info.st_mode):
+            return blob.read_bytes(), digest
+        # Fallback for legacy v2.0 ZIP-only updates
+        archive = self.bundles(project) / f"{version}.zip"
+        if archive.is_file() and not archive.is_symlink():
+            with ZipFile(archive) as zf:
+                return zf.read(f"workspace/{rel_path}"), digest
+        return None, None
+
+    def ensure_version_blobs(self, project, version):
+        """Materialize blobs from a legacy v2.0 ZIP into the blob store if needed."""
+        manifest = self.manifest(project, version)
+        if manifest is None:
+            return False
+        missing = [item for item in manifest["files"] if entry_stat(self.blob_path(item["sha256"])) is None]
+        if not missing:
+            return True
+        archive = self.bundles(project) / f"{version}.zip"
+        if not archive.is_file() or archive.is_symlink():
+            return False
+        with ZipFile(archive) as zf:
+            for item in missing:
+                data = zf.read(f"workspace/{item['path']}")
+                digest = self.store_blob_bytes(data)
+                if digest != item["sha256"]:
+                    raise ValueError(f"Legacy archive integrity mismatch: {item['path']}")
+        return True
+
+    def file_size(self, project, version, rel_path, digest):
+        blob = self.blob_path(digest)
+        info = entry_stat(blob)
+        if info is not None and stat.S_ISREG(info.st_mode):
+            return info.st_size
+        archive = self.bundles(project) / f"{version}.zip"
+        if archive.is_file() and not archive.is_symlink():
+            try:
+                with ZipFile(archive) as zf:
+                    return zf.getinfo(f"workspace/{rel_path}").file_size
+            except KeyError:
+                return 0
+        return 0
+
+    def _record_event(self, db, project, manifest, old_manifest, action="sync"):
+        old_files = old_manifest["files"] if old_manifest is not None else []
+        summary = summarize_changes(old_files, manifest["files"])
+        db.execute(
+            "INSERT INTO sync_events (project, version, device_id, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (project, manifest["version"], manifest["device_id"], action,
+             json.dumps(summary, ensure_ascii=False), manifest["saved_at"]),
+        )
+
+    def publish_blobs(self, manifest, *, action="sync"):
         project, version, request_id = (manifest[key] for key in ("project_id", "version", "request_id"))
         manifest_checksum = manifest_hash(manifest)
         marker = f"blobs:{manifest_checksum}"
@@ -175,11 +322,6 @@ class SyncIndex:
             if db.execute("SELECT 1 FROM updates WHERE project = ? AND version = ?",
                           (project, version)).fetchone():
                 return {"error": "version_exists"}, 409
-            if head is not None:
-                old_paths = {item["path"] for item in json.loads(head["manifest"])["files"]}
-                new_paths = {item["path"] for item in manifest["files"]}
-                if not old_paths.issubset(new_paths):
-                    return {"error": "deletions_unsupported"}, 422
 
             missing = []
             total_bytes = 0
@@ -203,8 +345,11 @@ class SyncIndex:
             ))
             db.execute("INSERT INTO heads VALUES (?, ?) ON CONFLICT(project) DO UPDATE SET version=excluded.version",
                        (project, version))
-            db.executemany("INSERT OR IGNORE INTO project_blobs VALUES (?, ?)",
-                           [(project, digest) for digest in set(digests)])
+            if digests:
+                db.executemany("INSERT OR IGNORE INTO project_blobs VALUES (?, ?)",
+                               [(project, digest) for digest in set(digests)])
+            old_manifest = json.loads(head["manifest"]) if head is not None else None
+            self._record_event(db, project, manifest, old_manifest, action=action)
         return {
             "project_id": project, "version": version, "request_id": request_id,
             "base_version": manifest["base_version"], "manifest_sha256": manifest_checksum,
@@ -230,11 +375,6 @@ class SyncIndex:
             if db.execute("SELECT 1 FROM updates WHERE project = ? AND version = ?",
                           (project, version)).fetchone():
                 return {"error": "version_exists"}, 409
-            if head is not None:
-                old_paths = {item["path"] for item in json.loads(head["manifest"])["files"]}
-                new_paths = {item["path"] for item in manifest["files"]}
-                if not old_paths.issubset(new_paths):
-                    return {"error": "deletions_unsupported"}, 422
 
             directory = self.bundles(project)
             target = directory / f"{version}.zip"
@@ -251,7 +391,255 @@ class SyncIndex:
             ))
             db.execute("INSERT INTO heads VALUES (?, ?) ON CONFLICT(project) DO UPDATE SET version=excluded.version",
                        (project, version))
+            old_manifest = json.loads(head["manifest"]) if head is not None else None
+            self._record_event(db, project, manifest, old_manifest, action="sync")
         return {
             "project_id": project, "version": version, "request_id": request_id,
             "base_version": manifest["base_version"], "manifest_sha256": manifest_checksum,
         }, 201
+
+    def commit_web_change(self, project, *, put_files=None, delete_paths=None, rename_pair=None,
+                          restore_version=None, restore_file=None, action="web-edit"):
+        """Apply a file edit, upload, rename, delete, or snapshot restore as a new v2 commit."""
+        head = self.head(project)
+        base_version = head["version"] if head else None
+        if base_version is not None:
+            self.ensure_version_blobs(project, base_version)
+            current_manifest = self.manifest(project, base_version)
+            file_map = {item["path"]: item["sha256"] for item in current_manifest["files"]}
+        else:
+            file_map = {}
+
+        if restore_version is not None:
+            if not self.ensure_version_blobs(project, restore_version):
+                return {"error": "version_not_found"}, 404
+            target_manifest = self.manifest(project, restore_version)
+            if target_manifest is None:
+                return {"error": "version_not_found"}, 404
+            if restore_file is not None:
+                norm = relative_path(restore_file, portable=True).as_posix()
+                match = next((item for item in target_manifest["files"] if item["path"] == norm), None)
+                if match is None:
+                    return {"error": "file_not_found_in_version"}, 404
+                file_map[norm] = match["sha256"]
+            else:
+                file_map = {item["path"]: item["sha256"] for item in target_manifest["files"]}
+        else:
+            if rename_pair is not None:
+                src_raw, dst_raw = rename_pair
+                src = relative_path(src_raw, portable=True).as_posix()
+                dst = relative_path(dst_raw, portable=True).as_posix()
+                if src not in file_map:
+                    return {"error": "source_not_found"}, 404
+                if dst in file_map and dst != src:
+                    return {"error": "target_exists"}, 409
+                file_map[dst] = file_map.pop(src)
+            for raw_path in (delete_paths or []):
+                norm = relative_path(raw_path, portable=True).as_posix()
+                if norm not in file_map:
+                    return {"error": "file_not_found"}, 404
+                del file_map[norm]
+            for raw_path, data in (put_files or {}).items():
+                rel = relative_path(raw_path, portable=True)
+                if any(part.casefold() in {".agents", ".obsidian"} for part in rel.parts):
+                    raise ValueError(f"Excluded from continuous sync: {rel}")
+                file_map[rel.as_posix()] = self.store_blob_bytes(data)
+
+        if file_map:
+            check_workspace_paths([PurePosixPath(p) for p in file_map], portable=True)
+        entries = [(PurePosixPath(p), None, h) for p, h in sorted(file_map.items())]
+        manifest = update_manifest(project, WEB_DEVICE_ID, base_version, uuid4().hex, entries)
+        validate_manifest(manifest, project, manifest["version"], format=2)
+        return self.publish_blobs(manifest, action=action)
+
+    def device_label_map(self):
+        with closing(self.connect()) as db:
+            rows = db.execute("SELECT device_id, label FROM device_labels").fetchall()
+            token_rows = db.execute("SELECT device_id, label FROM device_tokens WHERE device_id IS NOT NULL").fetchall()
+        labels = {WEB_DEVICE_ID: "Web 控制台"}
+        for row in token_rows:
+            labels[row["device_id"]] = row["label"]
+        for row in rows:
+            labels[row["device_id"]] = row["label"]
+        return labels
+
+    def set_device_label(self, device_id, label):
+        cleaned = label.strip()[:64]
+        if not cleaned:
+            raise ValueError("Device label cannot be empty.")
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "INSERT INTO device_labels (device_id, label, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(device_id) DO UPDATE SET label=excluded.label, updated_at=excluded.updated_at",
+                (device_id, cleaned, now_utc().isoformat()),
+            )
+        return {"device_id": device_id, "label": cleaned}
+
+    def history(self, project, limit=50):
+        labels = self.device_label_map()
+        with closing(self.connect()) as db:
+            rows = db.execute(
+                "SELECT version, manifest, manifest_sha256 FROM updates WHERE project = ? ORDER BY version DESC LIMIT ?",
+                (project, limit),
+            ).fetchall()
+            ev_rows = db.execute(
+                "SELECT version, action, summary FROM sync_events WHERE project = ?", (project,)
+            ).fetchall()
+        events_by_ver = {row["version"]: (row["action"], json.loads(row["summary"])) for row in ev_rows}
+        manifests = [json.loads(row["manifest"]) for row in rows]
+        by_version = {m["version"]: m for m in manifests}
+        items = []
+        for row, m in zip(rows, manifests):
+            ver = m["version"]
+            if ver in events_by_ver:
+                action, summary = events_by_ver[ver]
+            else:
+                parent = by_version.get(m["base_version"]) if m.get("base_version") else None
+                if parent is None and m.get("base_version"):
+                    parent = self.manifest(project, m["base_version"])
+                action = "sync"
+                summary = summarize_changes(parent["files"] if parent else [], m["files"])
+            dev_id = m["device_id"]
+            items.append({
+                "version": ver,
+                "base_version": m["base_version"],
+                "saved_at": m["saved_at"],
+                "device_id": dev_id,
+                "device_label": labels.get(dev_id, dev_id[:8]),
+                "file_count": len(m["files"]),
+                "manifest_sha256": row["manifest_sha256"],
+                "action": action,
+                "summary": summary,
+            })
+        return items
+
+    def list_events(self, project=None, limit=100):
+        labels = self.device_label_map()
+        with closing(self.connect()) as db:
+            if project:
+                rows = db.execute(
+                    "SELECT * FROM sync_events WHERE project = ? ORDER BY id DESC LIMIT ?", (project, limit)
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    "SELECT * FROM sync_events ORDER BY id DESC LIMIT ?", (limit,)
+                ).fetchall()
+        if not rows:
+            # Backfill from updates table if upgrading from v2.0/v2.1
+            result = []
+            for proj in ([project] if project else [p["project_id"] for p in self.list_projects()]):
+                for item in self.history(proj, limit=min(limit, 30)):
+                    result.append({
+                        "project": proj,
+                        "version": item["version"],
+                        "device_id": item["device_id"],
+                        "device_label": item["device_label"],
+                        "action": item["action"],
+                        "summary": item["summary"],
+                        "created_at": item["saved_at"],
+                    })
+            result.sort(key=lambda x: x["created_at"], reverse=True)
+            return result[:limit]
+        return [{
+            "id": row["id"],
+            "project": row["project"],
+            "version": row["version"],
+            "device_id": row["device_id"],
+            "device_label": labels.get(row["device_id"], row["device_id"][:8]),
+            "action": row["action"],
+            "summary": json.loads(row["summary"]),
+            "created_at": row["created_at"],
+        } for row in rows]
+
+    # --- Web sessions & revocable per-device tokens ---
+    def create_session(self, username, *, days=30):
+        raw = secrets.token_urlsafe(32)
+        sid = uuid4().hex[:16]
+        created = now_utc()
+        expires = created + timedelta(days=days)
+        with closing(self.connect()) as db, db:
+            db.execute("DELETE FROM web_sessions WHERE expires_at < ?", (created.isoformat(),))
+            db.execute(
+                "INSERT INTO web_sessions (session_id, session_sha256, username, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+                (sid, sha256_text(raw), username, created.isoformat(), expires.isoformat()),
+            )
+        return raw
+
+    def verify_session(self, raw):
+        if not raw or len(raw) < 20:
+            return None
+        digest = sha256_text(raw)
+        now_iso = now_utc().isoformat()
+        with closing(self.connect()) as db:
+            row = db.execute(
+                "SELECT username, expires_at FROM web_sessions WHERE session_sha256 = ?", (digest,)
+            ).fetchone()
+        if row is None or row["expires_at"] < now_iso:
+            return None
+        return row["username"]
+
+    def delete_session(self, raw):
+        if not raw:
+            return
+        with closing(self.connect()) as db, db:
+            db.execute("DELETE FROM web_sessions WHERE session_sha256 = ?", (sha256_text(raw),))
+
+    def create_device_token(self, label, *, device_id=None):
+        cleaned = (label or "").strip()[:64] or "未命名设备"
+        raw = secrets.token_urlsafe(32)
+        token_id = uuid4().hex[:12]
+        created = now_utc().isoformat()
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "INSERT INTO device_tokens (token_id, token_sha256, label, device_id, created_at, last_used_at) "
+                "VALUES (?, ?, ?, ?, ?, NULL)",
+                (token_id, sha256_text(raw), cleaned, device_id, created),
+            )
+        return {"token_id": token_id, "token": raw, "label": cleaned, "device_id": device_id, "created_at": created}
+
+    def verify_device_token(self, raw):
+        if not raw or len(raw) < 32:
+            return None
+        digest = sha256_text(raw)
+        with closing(self.connect()) as db, db:
+            row = db.execute(
+                "SELECT token_id, label, device_id FROM device_tokens WHERE token_sha256 = ?", (digest,)
+            ).fetchone()
+            if row is None:
+                return None
+            db.execute("UPDATE device_tokens SET last_used_at = ? WHERE token_id = ?",
+                       (now_utc().isoformat(), row["token_id"]))
+            return dict(row)
+
+    def list_device_tokens(self):
+        with closing(self.connect()) as db:
+            rows = db.execute(
+                "SELECT token_id, label, device_id, created_at, last_used_at FROM device_tokens ORDER BY created_at DESC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def revoke_device_token(self, token_id):
+        with closing(self.connect()) as db, db:
+            cur = db.execute("DELETE FROM device_tokens WHERE token_id = ?", (token_id,))
+            return cur.rowcount > 0
+
+    def rotate_device_token(self, token_id):
+        with closing(self.connect()) as db, db:
+            row = db.execute(
+                "SELECT label, device_id FROM device_tokens WHERE token_id = ?", (token_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            raw = secrets.token_urlsafe(32)
+            new_id = uuid4().hex[:12]
+            created = now_utc().isoformat()
+            db.execute("DELETE FROM device_tokens WHERE token_id = ?", (token_id,))
+            db.execute(
+                "INSERT INTO device_tokens (token_id, token_sha256, label, device_id, created_at, last_used_at) "
+                "VALUES (?, ?, ?, ?, ?, NULL)",
+                (new_id, sha256_text(raw), row["label"], row["device_id"], created),
+            )
+        return {
+            "token_id": new_id, "replaced_token_id": token_id, "token": raw,
+            "label": row["label"], "device_id": row["device_id"], "created_at": created,
+        }

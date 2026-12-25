@@ -23,10 +23,38 @@ MAX_FILES = 2048
 CHUNK_BYTES = 1024 * 1024
 
 
-def access_token():
+def load_stored_token(server, state_root=None):
+    if not server:
+        return None
+    roots = []
+    if state_root is not None:
+        roots.append(Path(state_root).expanduser())
+    default_root = Path.home() / ".sameproject"
+    if default_root not in roots:
+        roots.append(default_root)
+    for root in roots:
+        cred_file = root / "credentials.json"
+        if not cred_file.is_file() or cred_file.is_symlink():
+            continue
+        try:
+            data = json.loads(cred_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            entry = data.get(server)
+            if isinstance(entry, dict) and isinstance(entry.get("token"), str):
+                return entry["token"]
+    return None
+
+
+def access_token(server=None, state_root=None):
     token = os.environ.get("SAMEPROJECT_TOKEN", "")
+    if not token and server:
+        token = load_stored_token(server, state_root) or ""
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
-        raise ValueError("Set SAMEPROJECT_TOKEN to a URL-safe token of at least 32 characters.")
+        raise ValueError(
+            "No valid token found. Run `sameproject.py login --server <URL>` or set SAMEPROJECT_TOKEN."
+        )
     return token
 
 
@@ -144,10 +172,13 @@ def request_handoff(args, version, body=None, size=None):
         raise ValueError(f"Could not reach the sync server: {error.reason}") from error
 
 
-def request_url(server, allow_http, path, *, method="GET", body=None, size=None, content_type=None):
+def request_url(server, allow_http, path, *, method="GET", body=None, size=None, content_type=None,
+                state_root=None, auth=True):
     origin = server_origin(server, allow_http)
     url = f"{origin}{path}"
-    headers = {"Authorization": f"Bearer {access_token()}"}
+    headers = {}
+    if auth:
+        headers["Authorization"] = f"Bearer {access_token(origin, state_root)}"
     if body is not None:
         headers["Content-Type"] = content_type or "application/zip"
         headers["Content-Length"] = str(size if size is not None else len(body))
@@ -157,15 +188,39 @@ def request_url(server, allow_http, path, *, method="GET", body=None, size=None,
 
 def request_project(args, api, endpoint, body=None, size=None, *, method=None, content_type=None):
     resolved_method = method or ("PUT" if body is not None else "GET")
+    state_root = getattr(args, "state_root", None) or getattr(args, "state", None)
     return request_url(
         args.server, args.allow_http, f"/v{api}/projects/{slug(args.project)}/{endpoint}",
-        method=resolved_method, body=body, size=size, content_type=content_type,
+        method=resolved_method, body=body, size=size, content_type=content_type, state_root=state_root,
     )
 
 
-def list_remote_projects(server, allow_http=False):
+def login_with_credentials(server, username, password, *, label=None, device_id=None, allow_http=False):
+    payload = {"username": username, "password": password}
+    if label:
+        payload["label"] = label
+    if device_id:
+        payload["device_id"] = device_id
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     try:
-        with request_url(server, allow_http, "/v2/projects") as response:
+        with request_url(
+            server, allow_http, "/api/auth/token", method="POST",
+            body=body, size=len(body), content_type="application/json", auth=False,
+        ) as response:
+            result = json.loads(response.read(8192))
+    except HTTPError as error:
+        with error:
+            raise ValueError(f"Login failed (HTTP {error.code}).") from error
+    except (URLError, TimeoutError, ConnectionError) as error:
+        raise RemoteUnavailable("Could not reach the sync server.") from error
+    if not isinstance(result, dict) or not isinstance(result.get("token"), str):
+        raise ValueError("The sync server returned an invalid token response.")
+    return result
+
+
+def list_remote_projects(server, allow_http=False, *, state_root=None):
+    try:
+        with request_url(server, allow_http, "/v2/projects", state_root=state_root) as response:
             raw = response.read(MAX_MANIFEST_BYTES + 1)
             if len(raw) > MAX_MANIFEST_BYTES:
                 raise ValueError("The sync server returned an oversized project list.")
@@ -324,6 +379,22 @@ class SyncRemote:
             if manifest_hash(manifest) != head["manifest_sha256"]:
                 raise ValueError("The sync server head does not match its manifest.")
             yield [(relative, workspace / relative) for relative, _ in files]
+
+    def history(self, limit=30):
+        with self.request(f"history?limit={int(limit)}") as response:
+            data = self.read_json(response, limit=MAX_MANIFEST_BYTES)
+        items = data.get("history")
+        if not isinstance(items, list):
+            raise ValueError("The sync server returned an invalid history list.")
+        return items
+
+    def restore(self, version, file_path=None):
+        payload = {"version": check_version(version)}
+        if file_path is not None:
+            payload["file"] = file_path
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        with self.request("restore", body, len(body), method="POST", content_type="application/json") as response:
+            return self.read_json(response)
 
     def publish(self, archive, manifest):
         request_id = id_string(manifest["request_id"])

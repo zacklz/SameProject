@@ -78,14 +78,19 @@ def merge_trees(base, local, remote):
     result, conflicts = {}, {}
     for path in sorted(base.keys() | local.keys() | remote.keys()):
         before, here, there = base.get(path), local.get(path), remote.get(path)
-        if before is not None and (here is None or there is None):
-            conflicts[path] = "deletions-unsupported"
-        elif here == there or before == there:
-            result[path] = here
+        if here == there:
+            if here is not None:
+                result[path] = here
+        elif before == there:
+            if here is not None:
+                result[path] = here
         elif before == here:
-            result[path] = there
+            if there is not None:
+                result[path] = there
         elif before is None:
             conflicts[path] = "independent-additions"
+        elif here is None or there is None:
+            conflicts[path] = "delete-modify-conflict"
         else:
             updated, reason = merge_text(before, here, there)
             if reason is not None:

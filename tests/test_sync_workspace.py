@@ -31,7 +31,9 @@ class ThreeWayTest(unittest.TestCase):
         base, local, remote = ({path: item} for item in (b"\0base", b"\0local", b"\0remote"))
         self.assertEqual(merge_trees(base, local, remote)[1][path], "binary-or-large-file")
         self.assertEqual(merge_trees({}, local, remote)[1][path], "independent-additions")
-        self.assertEqual(merge_trees(base, {}, remote)[1][path], "deletions-unsupported")
+        self.assertEqual(merge_trees(base, {}, remote)[1][path], "delete-modify-conflict")
+        self.assertEqual(merge_trees(base, {}, base), ({}, {}))
+        self.assertEqual(merge_trees(base, base, {}), ({}, {}))
 
 
 class UpdateJournalTest(unittest.TestCase):
