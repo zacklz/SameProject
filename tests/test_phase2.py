@@ -10,7 +10,9 @@ from unittest.mock import patch
 from wsgiref.simple_server import WSGIRequestHandler, make_server
 
 from sync_client import COMPANION_INDEX_FILE, SyncClient, join, list_registered, register
-from sync_daemon import LAUNCHD_LABEL, build_mac_plist, daemon_command, daemon_log_path, windows_pythonw
+from sync_daemon import (
+    LAUNCHD_LABEL, build_mac_plist, clean_daemon_env, daemon_command, daemon_log_path, windows_pythonw,
+)
 from sync_watcher import make_log_reporter, watch_all
 
 from test_sync_index import SERVER_AVAILABLE
@@ -55,8 +57,21 @@ class DaemonHelperTest(unittest.TestCase):
     def test_windows_pythonw_and_daemon_command(self):
         with TemporaryDirectory() as tmp:
             cmd = daemon_command(Path(tmp))
+            self.assertEqual(cmd[1], "-E")
             self.assertIn("--all-projects", cmd)
             self.assertTrue(windows_pythonw())
+            cleaned = clean_daemon_env({
+                "PATH": "/usr/bin",
+                "PYTHONPATH": r"C:\Program Files\WorkBuddyAI\shim",
+                "CODEBUDDY_SAFE_DELETE_ENABLED": "1",
+                "CODEBUDDY_SAFE_DELETE_SANDBOX": "1",
+                "HOME": "/tmp",
+            })
+            self.assertNotIn("PYTHONPATH", cleaned)
+            self.assertNotIn("CODEBUDDY_SAFE_DELETE_ENABLED", cleaned)
+            self.assertNotIn("CODEBUDDY_SAFE_DELETE_SANDBOX", cleaned)
+            self.assertEqual(cleaned["PATH"], "/usr/bin")
+            self.assertEqual(cleaned["HOME"], "/tmp")
 
 
 @unittest.skipUnless(SERVER_AVAILABLE, "server dependencies")

@@ -36,12 +36,26 @@ def windows_pythonw():
     return str(candidate) if candidate.is_file() else str(exe)
 
 
+def clean_daemon_env(base_env=None):
+    """Return a clean environment stripped of IDE/harness Python shims (e.g. WorkBuddy safe-delete)."""
+    source = os.environ if base_env is None else base_env
+    cleaned = {}
+    for key, value in source.items():
+        upper = key.upper()
+        if upper in {"PYTHONPATH", "PYTHONSTARTUP", "PYTHONHOME"}:
+            continue
+        if upper.startswith(("CODEBUDDY_SAFE_DELETE", "GENIE_SAFE_DELETE", "SAFE_DELETE_")):
+            continue
+        cleaned[key] = value
+    return cleaned
+
+
 def daemon_command(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
     state = Path(state_root).expanduser().resolve()
     cli = cli_script_path()
     python_exe = windows_pythonw() if os.name == "nt" else sys.executable
     return [
-        python_exe, str(cli), "watch", "--all-projects",
+        python_exe, "-E", str(cli), "watch", "--all-projects",
         "--state", str(state),
         "--poll", str(poll),
         "--debounce", str(debounce),
@@ -142,7 +156,7 @@ def install_daemon(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
         _stop_pid_file(pid_file)
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.Popen(
-            cmd, cwd=str(state), stdin=subprocess.DEVNULL,
+            cmd, cwd=str(state), env=clean_daemon_env(), stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags,
         )
         pid_file.write_text(str(proc.pid), encoding="utf-8")
