@@ -164,11 +164,12 @@ class Phase2IntegrationTest(unittest.TestCase):
         self.assertIn("<svg", fav.get_data(as_text=True))
         self.assertEqual(tc.get("/favicon.ico").status_code, 200)
 
-        # HTML contains beginner copyable AI prompts, grouped collapsible UI, and custom icon
+        # HTML contains beginner copyable AI prompts, grouped collapsible UI, subpage hash routing, large-file guard & custom icon
         html = tc.get("/").get_data(as_text=True)
         for marker in (
             "/favicon.svg", "copy-prompt-btn", "prompt-setup", "prompt-resume", "prompt-handoff",
             "toggle-proj-panel", "toggle-all-groups-btn", "proj-modal", "cur-proj-bar", "id-pill",
+            "parseRoute", "syncRoute", "hashchange", "WEB_TEXT_MAX", "renderLocalBrowseCard",
         ):
             self.assertIn(marker, html)
 
@@ -350,6 +351,34 @@ class Phase2IntegrationTest(unittest.TestCase):
 
             synced_all = {e.get("project") for e in events if e.get("status") == "synced"}
             self.assertTrue({"proj-one", "proj-two", "proj-three"}.issubset(synced_all))
+
+    def test_streaming_large_file_sync_and_streamed_download(self):
+        state_a = self.root / "large-state-a"
+        state_b = self.root / "large-state-b"
+        ws_a = self.root / "large-ws-a"
+        ws_b = self.root / "large-ws-b"
+        ws_a.mkdir()
+        # 5 MiB binary file (> INLINE_READ_LIMIT = 4 MiB) exercises streaming hash, blob store, upload & journal apply
+        payload = (b"0123456789abcdef" * 64) * 5120  # 5 MiB
+        (ws_a / "dataset.csv").write_bytes(payload)
+        (ws_a / "notes.md").write_text("# Large Dataset Project\n", encoding="utf-8")
+
+        with patch.dict(os.environ, {"SAMEPROJECT_TOKEN": self.master_token}):
+            register(self.args("large-proj", state_a, ws_a))
+            res_a = SyncClient(self.args("large-proj", state_a, ws_a)).sync()
+            self.assertEqual(res_a["status"], "synced")
+
+            res_b = join(self.args("large-proj", state_b, ws_b))
+            self.assertEqual(res_b["status"], "synced")
+            self.assertEqual((ws_b / "dataset.csv").read_bytes(), payload)
+
+        # Verify Web API streams blob directly from disk
+        tc = self.app.test_client()
+        tc.post("/api/auth/login", json={"username": self.web_user, "password": self.web_pass})
+        dl = tc.get("/api/projects/large-proj/raw?path=dataset.csv&download=1")
+        self.assertEqual(dl.status_code, 200)
+        self.assertEqual(len(dl.get_data()), len(payload))
+        dl.close()
 
 
 if __name__ == "__main__":

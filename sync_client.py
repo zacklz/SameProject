@@ -22,11 +22,12 @@ from handoff import (
 )
 from sync_merge import checksum, merge_trees, record_sync_conflicts
 from sync_transport import (
-    MAX_BYTES, MAX_FILES, HeadAdvanced, RemoteUnavailable, SyncRemote, list_remote_projects, login_with_credentials,
-    pack_bundle, server_origin,
+    MAX_BLOB_BYTES, MAX_BYTES, MAX_FILES, HeadAdvanced, RemoteUnavailable, SyncRemote, list_remote_projects,
+    login_with_credentials, pack_bundle, server_origin,
 )
 from sync_workspace import (
-    MAX_WORKSPACE_BYTES, TRASH_RETENTION_DAYS, journal_path, prepare, read_file, read_workspace, recover, sync_write,
+    MAX_WORKSPACE_BYTES, TRASH_RETENTION_DAYS, journal_path, prepare, read_file, read_workspace, recover,
+    stream_copy_file, stream_file_digest, sync_write,
 )
 from workspace_fs import entry_stat, rename_new, sync_directory, workspace_lock, workspace_path
 from workspace_merge import MergeConflict, destination_entry, workspace_identity
@@ -40,6 +41,7 @@ COMPANION_MAX_INDEX_ROWS = 2000
 COMPANION_PINGPONG_WINDOW = 300.0
 COMPANION_PINGPONG_LIMIT = 3
 COMPANION_PINGPONG_COOLDOWN = 900.0
+INLINE_READ_LIMIT = 4 * 1024 * 1024
 INDEX_COUNT_RE = re.compile(r"\*\*文件总数\*\*：(\d+)")
 
 
@@ -703,6 +705,25 @@ class SyncClient:
             result[relative] = data
         return result
 
+    def remember_file(self, relative, source_path, expected_digest=None):
+        """Stream-store a workspace file into content-addressed blob cache without loading into RAM."""
+        digest = expected_digest or stream_file_digest(source_path, MAX_BLOB_BYTES)
+        target = self.blob(digest)
+        if entry_stat(target) is None:
+            with TemporaryDirectory(prefix=".blob-", dir=self.content) as temporary:
+                staged = Path(temporary) / "content"
+                copied_digest = stream_copy_file(source_path, staged, limit=MAX_BLOB_BYTES)
+                if copied_digest != digest:
+                    raise ValueError(f"File changed while storing blob: {relative}")
+                try:
+                    os.link(staged, target)
+                    sync_directory(self.content)
+                except FileExistsError:
+                    pass
+        if file_digest(target) != digest:
+            raise ValueError(f"Stored file failed SHA-256 verification: {relative}")
+        return digest
+
     def workspace_hashes(self, paths):
         cache = self.state.setdefault("stat_cache", {})
         now_ns = time.time_ns()
@@ -725,10 +746,13 @@ class SyncClient:
             ):
                 hashes[key] = cached[4]
                 continue
-            data = read_file(target, MAX_BYTES)
-            digest = checksum(data)
+            if info.st_size <= INLINE_READ_LIMIT:
+                data = read_file(target, MAX_BYTES)
+                digest = checksum(data)
+                loaded[relative] = data
+            else:
+                digest = stream_file_digest(target, MAX_BLOB_BYTES)
             hashes[key] = digest
-            loaded[relative] = data
             cache[key] = [*sig, digest]
         for stale in list(cache):
             if stale not in hashes:
@@ -742,11 +766,10 @@ class SyncClient:
                 continue
             relative = relative_path(key, portable=True)
             data = loaded.get(relative)
-            if data is None:
-                data = read_file(self.workspace / relative, MAX_BYTES)
-                if checksum(data) != digest:
-                    raise ValueError(f"File changed while storing blob: {relative}")
-            self.remember({relative: data})
+            if data is not None:
+                self.remember({relative: data})
+            else:
+                self.remember_file(relative, self.workspace / relative, expected_digest=digest)
 
     def capture(self):
         paths = self.tracked_paths()
@@ -875,21 +898,40 @@ class SyncClient:
             self.remember(self._remote_tree_zip(head))
 
         base_bytes, local_bytes, remote_bytes = {}, {}, {}
+        large_conflicts = {}
         local_loaded = local_loaded or {}
         for name in need_merge:
             rel = relative_path(name, portable=True)
+            b_path = self.blob(base_map[name]) if name in base_map else None
+            l_path = (self.workspace / rel) if (name in local_map and read_local_disk) else (
+                self.blob(local_map[name]) if name in local_map else None
+            )
+            r_path = self.blob(remote_map[name]) if name in remote_map else None
+            too_big = any(
+                p is not None and entry_stat(p) is not None and entry_stat(p).st_size > MAX_BYTES
+                for p in (b_path, l_path, r_path)
+            )
+            if too_big:
+                large_conflicts[rel] = "binary-conflict"
+                if b_path is not None and entry_stat(b_path) is not None:
+                    base_bytes[rel] = f"[Large file {entry_stat(b_path).st_size}B sha256={base_map[name]}]\n".encode()
+                if l_path is not None and entry_stat(l_path) is not None:
+                    local_bytes[rel] = f"[Large file {entry_stat(l_path).st_size}B sha256={local_map[name]}]\n".encode()
+                if r_path is not None and entry_stat(r_path) is not None:
+                    remote_bytes[rel] = f"[Large file {entry_stat(r_path).st_size}B sha256={remote_map[name]}]\n".encode()
+                continue
             if name in base_map:
-                base_bytes[rel] = read_file(self.blob(base_map[name]), MAX_BYTES)
+                base_bytes[rel] = read_file(b_path, MAX_BYTES)
             if name in local_map:
                 if rel in local_loaded:
                     local_bytes[rel] = local_loaded[rel]
-                elif read_local_disk:
-                    local_bytes[rel] = read_file(self.workspace / rel, MAX_BYTES)
                 else:
-                    local_bytes[rel] = read_file(self.blob(local_map[name]), MAX_BYTES)
+                    local_bytes[rel] = read_file(l_path, MAX_BYTES)
             if name in remote_map:
-                remote_bytes[rel] = read_file(self.blob(remote_map[name]), MAX_BYTES)
+                remote_bytes[rel] = read_file(r_path, MAX_BYTES)
 
+        if large_conflicts:
+            return None, large_conflicts, base_bytes, local_bytes, remote_bytes
         resolved, conflicts = merge_trees(base_bytes, local_bytes, remote_bytes)
         if conflicts:
             return None, conflicts, base_bytes, local_bytes, remote_bytes
@@ -1152,9 +1194,9 @@ class SyncClient:
                         for name in changed_names:
                             rel = relative_path(name, portable=True)
                             if name in local_hashes:
-                                previous_subset[rel] = local_loaded.get(rel) or read_file(self.workspace / rel, MAX_BYTES)
+                                previous_subset[rel] = local_loaded.get(rel) if rel in local_loaded else (self.workspace / rel)
                             if name in desired:
-                                desired_subset[rel] = read_file(self.blob(desired[name]), MAX_BYTES)
+                                desired_subset[rel] = self.blob(desired[name])
                         prepare(self.workspace, self.binding, self.project,
                                 previous_subset, desired_subset, remote, version)
                         recover(

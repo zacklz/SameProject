@@ -17,7 +17,9 @@ from handoff import (
     check_version, file_digest, id_string, latest_version, project_directory, relative_path, slug, validate_manifest,
 )
 from sync_index import SyncIndex, check_sha256
-from sync_transport import MAX_BYTES, MAX_FILES, MAX_MANIFEST_BYTES, access_token, copy_limited, pack_bundle, verify_bundle
+from sync_transport import (
+    MAX_BLOB_BYTES, MAX_BYTES, MAX_FILES, MAX_MANIFEST_BYTES, access_token, copy_limited, pack_bundle, verify_bundle,
+)
 from web_ui import WEB_HTML
 
 
@@ -27,7 +29,7 @@ MAX_LOGIN_FAILURES = 10
 
 def create_app(data, token=None, *, web_user=None, web_password=None):
     app = Flask(__name__)
-    app.config["MAX_CONTENT_LENGTH"] = MAX_BYTES
+    app.config["MAX_CONTENT_LENGTH"] = MAX_BLOB_BYTES
     projects = data / "projects"
     projects.mkdir(mode=0o700, parents=True, exist_ok=True)
     index = SyncIndex(data / "sync")
@@ -260,8 +262,8 @@ def create_app(data, token=None, *, web_user=None, web_password=None):
         target_version = version or (head["version"] if head else None)
         if target_version is None:
             abort(404)
-        data_bytes, _ = index.read_version_file(project, target_version, rel)
-        if data_bytes is None:
+        blob_path, legacy_bytes, _ = index.open_version_file(project, target_version, rel)
+        if blob_path is None and legacy_bytes is None:
             abort(404)
         download = request.args.get("download") == "1"
         mime, _ = mimetypes.guess_type(rel)
@@ -271,8 +273,9 @@ def create_app(data, token=None, *, web_user=None, web_password=None):
             mime = "text/plain; charset=utf-8" if not download else "text/html"
         elif mime is None:
             mime = "application/octet-stream"
+        source = blob_path if blob_path is not None else io.BytesIO(legacy_bytes)
         return send_file(
-            io.BytesIO(data_bytes), mimetype=mime, as_attachment=download,
+            source, mimetype=mime, as_attachment=download,
             download_name=PurePosixPath(rel).name, conditional=False,
         )
 
@@ -513,13 +516,13 @@ def create_app(data, token=None, *, web_user=None, web_password=None):
             abort(415)
         if request.content_length is None:
             abort(411)
-        if request.content_length > MAX_BYTES:
+        if request.content_length > MAX_BLOB_BYTES:
             abort(413)
         with TemporaryDirectory(prefix=".blob-", dir=index.blobs) as stage:
             incoming = Path(stage) / "blob"
             try:
                 with incoming.open("xb") as target:
-                    length = copy_limited(request.stream, target)
+                    length = copy_limited(request.stream, target, limit=MAX_BLOB_BYTES)
                     if length != request.content_length:
                         abort(400)
                     target.flush()
@@ -656,4 +659,4 @@ if __name__ == "__main__":
     raw_token = os.environ.get("SAMEPROJECT_TOKEN", "")
     token = access_token() if raw_token else None
     app = create_app(Path(os.environ.get("SAMEPROJECT_DATA", "/data")), token)
-    serve(app, host="0.0.0.0", port=8741, max_request_body_size=MAX_BYTES)
+    serve(app, host="0.0.0.0", port=8741, max_request_body_size=MAX_BLOB_BYTES)

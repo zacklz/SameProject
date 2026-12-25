@@ -18,8 +18,9 @@ from handoff import check_version, file_digest, id_string, load_snapshot, manife
 
 
 MAX_BYTES = 100 * 1024 * 1024
-MAX_MANIFEST_BYTES = 256 * 1024
-MAX_FILES = 2048
+MAX_BLOB_BYTES = int(os.environ.get("SAMEPROJECT_MAX_FILE_BYTES", str(1024 * 1024 * 1024)))
+MAX_MANIFEST_BYTES = 1024 * 1024
+MAX_FILES = 4096
 CHUNK_BYTES = 1024 * 1024
 
 
@@ -58,15 +59,18 @@ def access_token(server=None, state_root=None):
     return token
 
 
-def copy_limited(source, target):
+def copy_limited(source, target, *, limit=None):
+    effective = MAX_BYTES if limit is None else limit
     count = 0
     while True:
         block = source.read(CHUNK_BYTES)
         if not block:
             return count
         count += len(block)
-        if count > MAX_BYTES:
-            raise ValueError("The bundle exceeds the 100 MiB limit.")
+        if count > effective:
+            if limit is None:
+                raise ValueError("The bundle exceeds the 100 MiB limit.")
+            raise ValueError(f"The payload exceeds the {effective // (1024 * 1024)} MiB limit.")
         target.write(block)
 
 
@@ -173,7 +177,7 @@ def request_handoff(args, version, body=None, size=None):
 
 
 def request_url(server, allow_http, path, *, method="GET", body=None, size=None, content_type=None,
-                state_root=None, auth=True):
+                state_root=None, auth=True, timeout=None):
     origin = server_origin(server, allow_http)
     url = f"{origin}{path}"
     headers = {}
@@ -182,8 +186,10 @@ def request_url(server, allow_http, path, *, method="GET", body=None, size=None,
     if body is not None:
         headers["Content-Type"] = content_type or "application/zip"
         headers["Content-Length"] = str(size if size is not None else len(body))
+    if timeout is None:
+        timeout = 300 if ((size is not None and size > 10 * 1024 * 1024) or "/blobs/" in path) else 60
     request = Request(url, data=body, headers=headers, method=method)
-    return build_opener(NoRedirect()).open(request, timeout=60)
+    return build_opener(NoRedirect()).open(request, timeout=timeout)
 
 
 def request_project(args, api, endpoint, body=None, size=None, *, method=None, content_type=None):
@@ -343,8 +349,11 @@ class SyncRemote:
         return missing
 
     def upload_blob(self, digest, path):
+        size = path.stat().st_size
+        if size > MAX_BLOB_BYTES:
+            raise ValueError(f"File exceeds the {MAX_BLOB_BYTES // (1024 * 1024)} MiB single-file limit: {path.name}")
         with path.open("rb") as body:
-            with self.request(f"blobs/{digest}", body, path.stat().st_size,
+            with self.request(f"blobs/{digest}", body, size,
                               method="PUT", content_type="application/octet-stream") as response:
                 receipt = self.read_json(response)
         if receipt.get("sha256") != digest:
@@ -357,7 +366,7 @@ class SyncRemote:
             if response.headers.get_content_type() != "application/octet-stream":
                 raise ValueError("The sync server returned an invalid blob content type.")
             with target.open("xb") as output:
-                copy_limited(response, output)
+                copy_limited(response, output, limit=MAX_BLOB_BYTES)
                 output.flush()
                 os.fsync(output.fileno())
         if file_digest(target) != digest:

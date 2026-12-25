@@ -813,7 +813,8 @@ function fmtSize(n) {
   if (n == null) return '';
   if (n < 1024) return n + ' B';
   if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
-  return (n / 1048576).toFixed(2) + ' MB';
+  if (n < 1073741824) return (n / 1048576).toFixed(2) + ' MB';
+  return (n / 1073741824).toFixed(2) + ' GB';
 }
 function fmtTime(iso) {
   if (!iso) return '-';
@@ -920,6 +921,97 @@ function showLogin() {
   }
 }
 
+const WEB_TEXT_MAX = 2 * 1024 * 1024;
+const WEB_IMG_MAX = 15 * 1024 * 1024;
+const WEB_PDF_MAX = 25 * 1024 * 1024;
+const TAB_ROUTE_ALIASES = {files: 'files', history: 'history', logs: 'logs', tokens: 'tokens', devices: 'tokens'};
+const TAB_TO_SLUG = {files: 'files', history: 'history', logs: 'logs', tokens: 'devices'};
+let routeSyncing = false;
+
+function parseRoute() {
+  const raw = (location.hash || '').replace(/^#\/?/, '');
+  if (!raw) return {tab: 'files', project: null, file: null, version: null};
+  const [pathPart, queryPart = ''] = raw.split('?');
+  const segs = pathPart.split('/').filter(Boolean).map(s => { try { return decodeURIComponent(s); } catch { return s; } });
+  const tab = TAB_ROUTE_ALIASES[segs[0]] || 'files';
+  const params = new URLSearchParams(queryPart);
+  const project = segs[1] || params.get('p') || null;
+  const file = params.get('f') || (tab === 'files' && segs.length > 2 ? segs.slice(2).join('/') : null);
+  const version = params.get('v') || null;
+  return {tab, project, file, version};
+}
+
+function buildRouteHash() {
+  const slug = TAB_TO_SLUG[state.tab] || 'files';
+  if (state.tab === 'logs' || state.tab === 'tokens') return `#/${slug}`;
+  if (state.tab === 'history') {
+    const p = ($('hist-proj-select') && $('hist-proj-select').value) || state.project;
+    return p ? `#/history/${encodeURIComponent(p)}` : '#/history';
+  }
+  if (!state.project) return '#/files';
+  const q = new URLSearchParams();
+  if (state.file) q.set('f', state.file);
+  if (state.version) q.set('v', state.version);
+  const qs = q.toString();
+  return `#/files/${encodeURIComponent(state.project)}${qs ? '?' + qs : ''}`;
+}
+
+function syncRoute(replace = false) {
+  const next = buildRouteHash();
+  if (location.hash === next) return;
+  routeSyncing = true;
+  try {
+    if (replace) history.replaceState(null, '', next);
+    else history.pushState(null, '', next);
+  } catch {
+    location.hash = next;
+  }
+  setTimeout(() => { routeSyncing = false; }, 0);
+}
+
+async function activateTab(tabName, {updateHash = true, histProject = null} = {}) {
+  const valid = ['files', 'history', 'logs', 'tokens'].includes(tabName) ? tabName : 'files';
+  state.tab = valid;
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === valid));
+  ['files', 'history', 'logs', 'tokens'].forEach(t => $('tab-' + t).classList.toggle('hidden', t !== valid));
+  if (valid === 'history') {
+    if (histProject && state.projects.some(p => p.project_id === histProject)) {
+      $('hist-proj-select').value = histProject;
+    }
+    if (updateHash) syncRoute();
+    await loadHistory();
+  } else if (valid === 'logs') {
+    if (updateHash) syncRoute();
+    await loadLogs();
+  } else if (valid === 'tokens') {
+    if (updateHash) syncRoute();
+    await loadTokens();
+  } else if (updateHash) {
+    syncRoute();
+  }
+}
+
+async function applyRouteFromHash() {
+  const route = parseRoute();
+  if (route.project && state.projects.some(p => p.project_id === route.project)) {
+    state.project = route.project;
+    state.file = route.file;
+    state.version = route.version;
+  } else if (!state.project && state.projects.length) {
+    state.project = state.projects[0].project_id;
+  }
+  if (state.project) {
+    await selectProject(state.project, state.version, {preferredFile: state.file, updateHash: false});
+  }
+  await activateTab(route.tab, {updateHash: false, histProject: route.project});
+  syncRoute(true);
+}
+
+window.addEventListener('hashchange', () => {
+  if (routeSyncing || !state.user) return;
+  applyRouteFromHash().catch(err => toast(err.message));
+});
+
 async function init() {
   const status = await api('/api/auth/status');
   state.authMode = status.mode;
@@ -951,7 +1043,10 @@ python3 ~/.local/share/sameproject/sameproject.py join --project <项目ID> --wo
 # 3. 安装零弹窗静默后台守护（自动同步本机全部已绑定项目）
 python3 ~/.local/share/sameproject/sameproject.py daemon install`;
   $('password-card').classList.toggle('hidden', state.authMode !== 'password');
-  await loadProjects();
+  const res = await api('/api/projects');
+  state.projects = res.projects;
+  renderProjects();
+  await applyRouteFromHash();
 }
 
 $('pwd-form').addEventListener('submit', async (e) => {
@@ -994,14 +1089,7 @@ $('logout-btn').addEventListener('click', async () => {
 });
 
 document.querySelectorAll('.tab').forEach(btn => {
-  btn.addEventListener('click', async () => {
-    state.tab = btn.dataset.tab;
-    document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b === btn));
-    ['files', 'history', 'logs', 'tokens'].forEach(t => $('tab-' + t).classList.toggle('hidden', t !== state.tab));
-    if (state.tab === 'history') await loadHistory();
-    if (state.tab === 'logs') await loadLogs();
-    if (state.tab === 'tokens') await loadTokens();
-  });
+  btn.addEventListener('click', () => activateTab(btn.dataset.tab));
 });
 
 async function loadProjects() {
@@ -1011,7 +1099,7 @@ async function loadProjects() {
   if (!state.project && state.projects.length) {
     await selectProject(state.projects[0].project_id);
   } else if (state.project) {
-    await selectProject(state.project, state.version);
+    await selectProject(state.project, state.version, {preferredFile: state.file});
   }
 }
 
@@ -1222,7 +1310,7 @@ function renderProjects() {
   renderCurrentProjectBar();
 }
 
-async function selectProject(project, version = null) {
+async function selectProject(project, version = null, {preferredFile = null, updateHash = true} = {}) {
   state.project = project;
   state.version = version;
   state.editing = false;
@@ -1239,18 +1327,20 @@ async function selectProject(project, version = null) {
     $('snapshot-banner').classList.add('hidden');
   }
   renderTree();
-  if (state.file && state.files.some(f => f.path === state.file)) {
-    await openFile(state.file);
+  const targetFile = preferredFile || state.file;
+  if (targetFile && state.files.some(f => f.path === targetFile)) {
+    await openFile(targetFile, {updateHash});
   } else if (state.files.length) {
     const firstMd = state.files.find(f => /handoff\.md$/i.test(f.path))
       || state.files.find(f => f.path.toLowerCase().endsWith('.md'))
       || state.files[0];
-    await openFile(firstMd.path);
+    await openFile(firstMd.path, {updateHash});
   } else {
     state.file = null;
     $('cur-filepath').textContent = `${project}（空项目）`;
     $('viewer').innerHTML = `<div class="empty"><div class="empty-ico">${ICONS.doc}</div><div>当前项目没有文件，可点击「+ 新建文档」或「上传文件」</div></div>`;
     updateToolbar();
+    if (updateHash) syncRoute();
   }
 }
 
@@ -1306,8 +1396,10 @@ function isImageFile(path) {
 
 function updateToolbar() {
   const hasFile = Boolean(state.file);
+  const info = hasFile ? state.files.find(f => f.path === state.file) : null;
+  const size = info && typeof info.size === 'number' ? info.size : 0;
   const inSnap = Boolean(state.version);
-  const editable = hasFile && !inSnap && isTextFile(state.file);
+  const editable = hasFile && !inSnap && isTextFile(state.file) && size <= WEB_TEXT_MAX;
   $('new-file-btn').classList.toggle('hidden', !state.project || inSnap || state.editing);
   $('upload-btn').classList.toggle('hidden', !state.project || inSnap || state.editing);
   $('edit-btn').classList.toggle('hidden', !editable || state.editing);
@@ -1319,30 +1411,87 @@ function updateToolbar() {
   $('restore-file-btn').classList.toggle('hidden', !hasFile || !inSnap);
 }
 
-async function openFile(path) {
+function renderLocalBrowseCard(path, info, reasonText, dlUrl) {
+  const sizeStr = fmtSize(info && info.size);
+  return `<div class="card" style="text-align:center;padding:38px 28px">
+    <div class="empty-ico" style="margin:0 auto 14px;width:54px;height:54px">${fileIcon(path)}</div>
+    <h3 style="margin:0 0 8px;word-break:break-all">${esc(path)}</h3>
+    <div style="display:flex;justify-content:center;gap:8px;flex-wrap:wrap;margin-bottom:14px">
+      <span class="badge">${esc(sizeStr)}</span>
+      <span class="badge" style="font-family:var(--mono)">SHA-256: ${esc((info && info.sha256 || '').slice(0, 12))}…</span>
+    </div>
+    <p style="color:var(--muted);max-width:520px;margin:0 auto 20px">${esc(reasonText)}</p>
+    <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
+      <a href="${dlUrl}" style="text-decoration:none"><button type="button" class="primary">下载到本地查看</button></a>
+      <button type="button" id="copy-relpath-btn">复制相对路径</button>
+    </div>
+  </div>`;
+}
+
+async function openFile(path, {updateHash = true} = {}) {
   state.file = path;
   state.editing = false;
   renderTree();
   $('cur-filepath').innerHTML = `${fileIcon(path)} <span>${esc(path)}</span>`;
   updateToolbar();
+  if (updateHash) syncRoute();
   const q = new URLSearchParams({path});
   if (state.version) q.set('version', state.version);
   const rawUrl = `/api/projects/${encodeURIComponent(state.project)}/raw?${q.toString()}`;
+  const dlQ = new URLSearchParams(q);
+  dlQ.set('download', '1');
+  const dlUrl = `/api/projects/${encodeURIComponent(state.project)}/raw?${dlQ.toString()}`;
   const viewer = $('viewer');
+  const info = state.files.find(f => f.path === path);
+  const size = info && typeof info.size === 'number' ? info.size : 0;
+
+  const wireCopyBtn = () => {
+    const b = $('copy-relpath-btn');
+    if (b) b.onclick = async () => { await navigator.clipboard.writeText(path); toast('已复制相对路径'); };
+  };
 
   if (isImageFile(path)) {
+    if (size > WEB_IMG_MAX) {
+      viewer.innerHTML = renderLocalBrowseCard(
+        path, info,
+        `图片文件较大（${fmtSize(size)}，超过网页预览上限 ${fmtSize(WEB_IMG_MAX)}），已同步至两端设备。请直接在本机同步目录中打开浏览，或点击下方下载。`,
+        dlUrl,
+      );
+      wireCopyBtn();
+      return;
+    }
     viewer.innerHTML = `<div class="card img-preview"><img src="${rawUrl}" alt="${esc(path)}"></div>`;
     return;
   }
   if (/\.pdf$/i.test(path)) {
+    if (size > WEB_PDF_MAX) {
+      viewer.innerHTML = renderLocalBrowseCard(
+        path, info,
+        `PDF 文件较大（${fmtSize(size)}，超过网页预览上限 ${fmtSize(WEB_PDF_MAX)}），已同步至两端设备。请直接在本机同步目录中打开浏览，或点击下方下载。`,
+        dlUrl,
+      );
+      wireCopyBtn();
+      return;
+    }
     viewer.innerHTML = `<div class="card" style="padding:0;overflow:hidden"><iframe src="${rawUrl}" style="width:100%;height:74vh;border:none"></iframe></div>`;
     return;
   }
   if (!isTextFile(path)) {
-    const info = state.files.find(f => f.path === path);
-    viewer.innerHTML = `<div class="card"><h3 style="margin-top:0">${esc(path)}</h3>
-      <p class="meta">大小：${fmtSize(info && info.size)} · SHA-256：<code>${esc(info && info.sha256 || '')}</code></p>
-      <p style="color:var(--muted)">二进制文档，请点击右上角「下载」到本地打开。</p></div>`;
+    viewer.innerHTML = renderLocalBrowseCard(
+      path, info,
+      '该文件为非网页文本/二进制格式（如表格、数据缓存、压缩包等），已安全同步至两端设备。请直接在本机同步目录中用本地软件打开浏览，或点击下方下载。',
+      dlUrl,
+    );
+    wireCopyBtn();
+    return;
+  }
+  if (size > WEB_TEXT_MAX) {
+    viewer.innerHTML = renderLocalBrowseCard(
+      path, info,
+      `该文本/数据文件较大（${fmtSize(size)}，超过网页在线阅读上限 ${fmtSize(WEB_TEXT_MAX)}），为保持浏览器流畅，网页端不加载全文。文件已正常同步至两端设备，请直接在本机同步目录中浏览，或点击下方下载。`,
+      dlUrl,
+    );
+    wireCopyBtn();
     return;
   }
   const resp = await fetch(rawUrl, {credentials: 'same-origin'});
@@ -1503,7 +1652,7 @@ async function loadHistory() {
       </div>
       <div class="chips">${renderSummaryChips(item.summary)}</div>`;
     card.querySelector('[data-view]').onclick = async () => {
-      document.querySelector('[data-tab="files"]').click();
+      await activateTab('files', {updateHash: false});
       await selectProject(proj, item.version);
     };
     card.querySelector('[data-restore]').onclick = async () => {
@@ -1523,7 +1672,7 @@ async function loadHistory() {
     list.appendChild(card);
   }
 }
-$('hist-proj-select').addEventListener('change', loadHistory);
+$('hist-proj-select').addEventListener('change', () => { syncRoute(); loadHistory(); });
 
 async function loadLogs() {
   const data = await api('/api/events?limit=100');

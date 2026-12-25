@@ -22,7 +22,7 @@ from workspace_fs import entry_stat, sync_directory
 
 
 HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
-MAX_PROJECT_BYTES = 512 * 1024 * 1024
+MAX_PROJECT_BYTES = int(os.environ.get("SAMEPROJECT_MAX_PROJECT_BYTES", str(20 * 1024 * 1024 * 1024)))
 WEB_DEVICE_ID = "00000000000000000000000000000001"
 
 SCHEMA = """
@@ -306,23 +306,31 @@ class SyncIndex:
         info = entry_stat(path)
         return path if info is not None and stat.S_ISREG(info.st_mode) else None
 
-    def read_version_file(self, project, version, rel_path):
+    def open_version_file(self, project, version, rel_path):
+        """Return (blob_path, legacy_bytes, digest) so large files can be streamed directly from disk."""
         manifest = self.manifest(project, version)
         if manifest is None:
-            return None, None
+            return None, None, None
         entry = next((item for item in manifest["files"] if item["path"] == rel_path), None)
         if entry is None:
-            return None, None
+            return None, None, None
         digest = entry["sha256"]
         blob = self.blob_path(digest)
         info = entry_stat(blob)
         if info is not None and stat.S_ISREG(info.st_mode):
-            return blob.read_bytes(), digest
-        # Fallback for legacy v2.0 ZIP-only updates
+            return blob, None, digest
         archive = self.bundles(project) / f"{version}.zip"
         if archive.is_file() and not archive.is_symlink():
             with ZipFile(archive) as zf:
-                return zf.read(f"workspace/{rel_path}"), digest
+                return None, zf.read(f"workspace/{rel_path}"), digest
+        return None, None, None
+
+    def read_version_file(self, project, version, rel_path):
+        blob, legacy, digest = self.open_version_file(project, version, rel_path)
+        if blob is not None:
+            return blob.read_bytes(), digest
+        if legacy is not None:
+            return legacy, digest
         return None, None
 
     def ensure_version_blobs(self, project, version):
