@@ -48,7 +48,7 @@ def read_json(path):
 def register(args):
     state_root = workspace_path(args.state.expanduser())
     workstation = workspace_path(args.workspace.expanduser())
-    workspace_identity(workstation)
+    workstation_id = workspace_identity(workstation)
     project = slug(args.project)
     paths = [relative_path(path, portable=True) for path in args.file]
     check_workspace_paths(paths, portable=True)
@@ -73,7 +73,14 @@ def register(args):
         for existing in projects.iterdir():
             if existing.name.startswith("."):
                 continue
-            if read_json(existing / "binding.json")["workspace"] == str(workstation):
+            existing_workspace = Path(read_json(existing / "binding.json")["workspace"])
+            same_workspace = str(existing_workspace) == str(workstation)
+            if not same_workspace:
+                try:
+                    same_workspace = workspace_identity(existing_workspace) == workstation_id
+                except (OSError, ValueError):
+                    same_workspace = False
+            if same_workspace:
                 raise ValueError("The workspace is already registered to another project.")
         device = state_root / "device.json"
         if entry_stat(device) is None:
@@ -285,11 +292,14 @@ class SyncClient:
             if head is None or head["version"] != against:
                 raise ValueError("The server head changed. Run sync to inspect the current conflict first.")
             base = self.tree(queue[0]["before"])
+            first_after = self.tree(queue[0]["after"])
             actual = read_workspace(self.workspace, self.paths)
             queued = self.tree(queue[-1]["after"])
             remote = self.project_files(self.remote_tree(head))
-            _, conflicts = merge_trees(base, queued, remote)
-            if chosen != set(conflicts) or not chosen or not chosen.issubset(actual):
+            _, blocking_conflicts = merge_trees(base, first_after, remote)
+            _, net_conflicts = merge_trees(base, queued, remote)
+            conflicts = set(blocking_conflicts) | set(net_conflicts)
+            if chosen != conflicts or not chosen or not chosen.issubset(actual):
                 raise ValueError("Provide --file for each conflicting path, with resolved contents in the workspace.")
             if any(actual.get(path) != queued.get(path) for path in self.paths - chosen):
                 raise ValueError("Other workspace files changed. Run sync to record those edits before resolving.")
@@ -318,7 +328,12 @@ class SyncClient:
                 local = read_workspace(self.workspace, self.paths)
                 desired, conflicts = merge_trees(base, local, remote)
                 if conflicts:
-                    record_sync_conflicts(self.workspace, self.project, conflicts, base, local, remote)
+                    if local != base:
+                        after = self.remember(local)
+                        self.state["queue"].append({"before": self.state["observed"], "after": after, "attempt": None})
+                        self.state["observed"] = after
+                        self.save_state()
+                    record_sync_conflicts(self.workspace, self.project, conflicts, base, local, remote, head=version)
                 baseline = self.remember(remote)
                 if desired != local:
                     prepare(self.workspace, self.binding, self.project, local, desired, baseline, version)

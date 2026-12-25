@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from types import SimpleNamespace
@@ -192,3 +193,93 @@ class ClientSyncTest(unittest.TestCase):
         self.assertNotEqual(result["head"], reports[1]["head"])
         self.left.sync()
         self.assertEqual(self.note(self.left).read_bytes(), b"Final shutdown edit")
+
+    def test_watcher_does_not_resync_immediately_after_startup_pull(self):
+        self.put(self.left, b"Initial remote note\n")
+        self.left.sync()
+        ticks = [0.0]
+        reports = []
+
+        def advance(seconds):
+            ticks[0] = round(ticks[0] + seconds, 2)
+
+        with patch("sync_watcher.monotonic", side_effect=lambda: ticks[0]), patch("sync_watcher.sleep", advance):
+            watch(self.right, poll=0.1, debounce=0.2, interval=10,
+                  report=reports.append, stop=lambda: ticks[0] >= 0.5)
+        self.assertEqual(len(reports), 1)
+
+    def test_resolve_unblocks_multi_edit_queue_after_local_revert(self):
+        self.put(self.left, b"Line 1\n")
+        self.left.sync()
+        self.right.sync()
+        with patch.object(self.left.remote, "head", side_effect=RemoteUnavailable("offline")):
+            self.put(self.left, b"Line 1 local edit\n")
+            with self.assertRaises(RemoteUnavailable):
+                self.left.sync()
+            self.put(self.left, b"Line 1\n")
+            with self.assertRaises(RemoteUnavailable):
+                self.left.sync()
+        self.put(self.right, b"Line 1 remote edit\n")
+        head = self.right.sync()["head"]
+        with self.assertRaises(MergeConflict) as blocked:
+            self.left.sync()
+        self.assertEqual(blocked.exception.report["remote_head"], head)
+        self.put(self.left, b"Line 1 resolved\n")
+        resolved = self.left.resolve(head, [next(iter(self.left.paths)).as_posix()])
+        self.assertEqual(resolved["queued"], 0)
+        self.right.sync()
+        self.assertEqual(self.note(self.right).read_bytes(), b"Line 1 resolved\n")
+
+    def test_register_rejects_duplicate_workspace_by_identity(self):
+        upper = self.left.workspace.with_name(self.left.workspace.name.upper())
+        same = upper if upper.exists() else self.left.workspace
+        args = SimpleNamespace(
+            project="other-project", state=self.left.directory.parents[1], workspace=same,
+            file=["memory/笔记.md"], server=self.url, allow_http=False,
+        )
+        with self.assertRaisesRegex(ValueError, "already registered"):
+            register(args)
+
+    def test_run_agent_waits_for_lock_on_exit(self):
+        from sync_watcher import run_agent
+
+        calls = []
+        original_sync = self.left.sync
+
+        def flaky_sync():
+            calls.append(len(calls))
+            if len(calls) in {1, 3}:
+                raise BlockingIOError("busy")
+            return original_sync()
+
+        reports = []
+        self.put(self.left, b"Before run\n")
+        with patch.object(self.left, "sync", side_effect=flaky_sync), patch("sync_watcher.sleep", lambda _: None):
+            code = run_agent(self.left, [sys.executable, "-c", "pass"], reports.append)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(calls), 4)
+        self.assertEqual([item["status"] for item in reports], ["synced", "synced"])
+
+    def test_pull_phase_concurrent_local_conflict_records_remote_head_for_resolve(self):
+        self.put(self.left, b"Shared base\n")
+        self.left.sync()
+        self.right.sync()
+        self.put(self.right, b"Remote line\n")
+        head = self.right.sync()["head"]
+        original_remote_tree = self.left.remote_tree
+
+        def edit_during_pull(target_head):
+            data = original_remote_tree(target_head)
+            self.put(self.left, b"Concurrent local line\n")
+            return data
+
+        with patch.object(self.left, "remote_tree", side_effect=edit_during_pull):
+            with self.assertRaises(MergeConflict) as blocked:
+                self.left.sync()
+        self.assertEqual(blocked.exception.report["remote_head"], head)
+        self.assertEqual(self.left.status()["queued"], 1)
+        self.put(self.left, b"Resolved after concurrent pull\n")
+        resolved = self.left.resolve(head, [next(iter(self.left.paths)).as_posix()])
+        self.assertEqual(resolved["queued"], 0)
+        self.right.sync()
+        self.assertEqual(self.note(self.right).read_bytes(), b"Resolved after concurrent pull\n")

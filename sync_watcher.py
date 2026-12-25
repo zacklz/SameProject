@@ -38,23 +38,29 @@ def watch(client, *, poll=0.5, debounce=1.0, interval=60, report=print, stop=Non
     def fingerprint():
         return {path: checksum(data) for path, data in read_workspace(client.workspace, client.paths).items()}
 
+    def sample():
+        try:
+            return fingerprint()
+        except WorkspaceBusy:
+            return None
+
     try:
-        previous = fingerprint()
         cycle()
+        previous = sample()
         next_cycle = monotonic() + interval
         changed_at = None
         while not stopped():
-            try:
-                observed = fingerprint()
-            except WorkspaceBusy:
+            observed = sample()
+            if observed is None:
                 sleep(poll)
                 continue
             current = monotonic()
-            if previous != observed:
+            if previous is None or previous != observed:
                 changed_at = current
             previous = observed
             if current >= next_cycle or (changed_at is not None and current - changed_at >= debounce):
                 cycle()
+                previous = sample()
                 next_cycle = monotonic() + interval
                 changed_at = None
             sleep(poll)
@@ -64,22 +70,25 @@ def watch(client, *, poll=0.5, debounce=1.0, interval=60, report=print, stop=Non
             signal.signal(signum, original)
 
 
-def run_agent(client, command, report):
-    if not command:
-        raise ValueError("Provide a harness command after --.")
-    deadline = monotonic() + 15
+def sync_with_lock_wait(client, *, timeout=15):
+    deadline = monotonic() + timeout
     while True:
         try:
-            report(client.sync())
+            return client.sync()
         except BlockingIOError:
             if monotonic() >= deadline:
                 raise
             sleep(0.2)
-            continue
-        except RemoteUnavailable as error:
-            report({"status": "offline", "project": client.project, "error": str(error)})
-        break
+
+
+def run_agent(client, command, report):
+    if not command:
+        raise ValueError("Provide a harness command after --.")
+    try:
+        report(sync_with_lock_wait(client))
+    except RemoteUnavailable as error:
+        report({"status": "offline", "project": client.project, "error": str(error)})
     try:
         return subprocess.run(command, cwd=client.workspace, check=False).returncode
     finally:
-        report(client.sync())
+        report(sync_with_lock_wait(client))

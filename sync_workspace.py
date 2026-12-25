@@ -19,15 +19,20 @@ class WorkspaceBusy(OSError):
 
 
 def read_file(path, limit=MAX_BYTES):
-    with open_regular_file(path) as file:
-        before = os.fstat(file.fileno())
-        result = file.read(limit + 1)
-        after = os.fstat(file.fileno())
-        current = entry_stat(path)
-        if (current is None or not os.path.samestat(after, current)
-                or before.st_size != after.st_size
-                or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
-            raise WorkspaceBusy(f"File changed during sync: {path.name}. Retry after it settles.")
+    try:
+        with open_regular_file(path) as file:
+            before = os.fstat(file.fileno())
+            result = file.read(limit + 1)
+            after = os.fstat(file.fileno())
+            current = entry_stat(path)
+            if (current is None or not os.path.samestat(after, current)
+                    or before.st_size != after.st_size
+                    or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
+                raise WorkspaceBusy(f"File changed during sync: {path.name}. Retry after it settles.")
+    except OSError as error:
+        if getattr(error, "winerror", None) in {32, 33}:
+            raise WorkspaceBusy(f"File is locked by another process: {path.name}. Retry after it settles.") from error
+        raise
     if len(result) > limit:
         raise ValueError(f"Selected files exceed the sync size limit: {path.name}")
     return result
@@ -177,7 +182,9 @@ def recover(root, binding, project, commit):
         if entry_stat(scratch) is None:
             checked_copy(stem.with_suffix(".new"), scratch, checksum(incoming[path]))
             if path in base and os.name != "nt":
-                os.chmod(scratch, stat.S_IMODE((root / path).lstat().st_mode) & 0o777)
+                info = entry_stat(root / path)
+                if info is not None and stat.S_ISREG(info.st_mode):
+                    os.chmod(scratch, stat.S_IMODE(info.st_mode) & 0o777)
             sync_directory(journal)
         if path not in base:
             try:
