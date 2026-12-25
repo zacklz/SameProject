@@ -10,7 +10,7 @@ import sys
 import handoff
 import sync_transport
 from sync_client import SyncClient, join, list_registered, login_cli, logout_cli, register, remote_projects
-from sync_daemon import daemon_status, install_daemon, restart_daemon, uninstall_daemon
+from sync_daemon import daemon_status, install_daemon, restart_daemon, start_daemon, stop_daemon, uninstall_daemon
 from sync_watcher import make_log_reporter, run_agent, watch, watch_all
 from workspace_merge import MergeConflict, merge
 
@@ -182,17 +182,26 @@ def main():
     projects_parser.set_defaults(action=remote_projects)
 
     daemon_parser = commands.add_parser("daemon", help="Manage silent zero-popup background watcher (macOS/Windows)")
-    daemon_parser.add_argument("daemon_action", choices=["install", "uninstall", "restart", "status"])
+    daemon_parser.add_argument("daemon_action", choices=["start", "stop", "install", "uninstall", "restart", "status"])
     daemon_parser.add_argument("--state", type=Path, default=Path.home() / ".sameproject")
     daemon_parser.add_argument("--poll", type=float, default=1.0)
     daemon_parser.add_argument("--debounce", type=float, default=1.5)
     daemon_parser.add_argument("--interval", type=float, default=20.0)
+    daemon_parser.add_argument("--no-autostart", action="store_true",
+                               help="Run background watcher without writing Windows/macOS startup entries")
 
     def run_daemon(args):
+        autostart = not args.no_autostart
+        if args.daemon_action == "start":
+            return start_daemon(args.state, poll=args.poll, debounce=args.debounce, interval=args.interval)
+        if args.daemon_action == "stop":
+            return stop_daemon(args.state)
         if args.daemon_action == "install":
-            return install_daemon(args.state, poll=args.poll, debounce=args.debounce, interval=args.interval)
+            return install_daemon(args.state, poll=args.poll, debounce=args.debounce, interval=args.interval,
+                                  autostart=autostart)
         if args.daemon_action == "restart":
-            return restart_daemon(args.state, poll=args.poll, debounce=args.debounce, interval=args.interval)
+            return restart_daemon(args.state, poll=args.poll, debounce=args.debounce, interval=args.interval,
+                                  autostart=autostart)
         if args.daemon_action == "uninstall":
             return uninstall_daemon(args.state)
         return daemon_status(args.state)

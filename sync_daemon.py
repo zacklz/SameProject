@@ -196,7 +196,50 @@ def _companion_cloudstorage_warnings(state_root):
     ]
 
 
-def install_daemon(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
+def _start_windows_detached(state, *, poll=1.0, debounce=1.5, interval=20.0):
+    cmd = daemon_command(state, poll=poll, debounce=debounce, interval=interval)
+    pid_file = daemon_pid_path(state)
+    _stop_pid_file(pid_file)
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.Popen(
+        cmd, cwd=str(state), env=clean_daemon_env(), stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags,
+    )
+    pid_file.write_text(str(proc.pid), encoding="utf-8")
+    return proc.pid, cmd
+
+
+def start_daemon(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
+    """Start the silent background watcher for the current session without modifying OS autostart registry."""
+    state = Path(state_root).expanduser().resolve()
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    log_file = daemon_log_path(state)
+    if os.name == "nt":
+        pid, cmd = _start_windows_detached(state, poll=poll, debounce=debounce, interval=interval)
+        return {
+            "status": "started", "platform": "windows", "autostart": False,
+            "pid": pid, "executable": cmd[0], "log_file": str(log_file),
+        }
+    return install_daemon(state, poll=poll, debounce=debounce, interval=interval, autostart=False)
+
+
+def stop_daemon(state_root):
+    """Stop the running background watcher without removing project bindings."""
+    state = Path(state_root).expanduser().resolve()
+    if sys.platform == "darwin":
+        plist_file = mac_plist_path()
+        uid = os.getuid()
+        subprocess.run(["launchctl", "bootout", f"gui/{uid}/{LAUNCHD_LABEL}"], capture_output=True, check=False)
+        subprocess.run(["launchctl", "bootout", f"gui/{uid}", str(plist_file)], capture_output=True, check=False)
+        return {"status": "stopped", "platform": "macos"}
+    if os.name == "nt":
+        stopped = _stop_pid_file(daemon_pid_path(state))
+        return {"status": "stopped", "platform": "windows", "stopped": stopped}
+    stopped = _stop_pid_file(daemon_pid_path(state))
+    return {"status": "stopped", "platform": sys.platform, "stopped": stopped}
+
+
+def install_daemon(state_root, *, poll=1.0, debounce=1.5, interval=20.0, autostart=True):
     state = Path(state_root).expanduser().resolve()
     state.mkdir(mode=0o700, parents=True, exist_ok=True)
     log_file = daemon_log_path(state)
@@ -207,6 +250,7 @@ def install_daemon(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
         if plist_file.is_symlink():
             raise ValueError(f"Refusing to write through symlink: {plist_file}")
         data = build_mac_plist(state, poll=poll, debounce=debounce, interval=interval)
+        data["RunAtLoad"] = bool(autostart)
         plist_file.write_bytes(plistlib.dumps(data))
         uid = os.getuid()
         service_target = f"gui/{uid}/{LAUNCHD_LABEL}"
@@ -230,7 +274,7 @@ def install_daemon(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
         subprocess.run(["launchctl", "kickstart", "-k", service_target], capture_output=True, check=False)
         info = _mac_launchd_info(uid)
         result = {
-            "status": "installed", "platform": "macos", "label": LAUNCHD_LABEL,
+            "status": "installed", "platform": "macos", "label": LAUNCHD_LABEL, "autostart": bool(autostart),
             "running": info["running"], "pid": info["pid"],
             "plist": str(plist_file), "log_file": str(log_file),
         }
@@ -240,24 +284,30 @@ def install_daemon(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
         return result
 
     if os.name == "nt":
-        import winreg
+        pid, cmd = _start_windows_detached(state, poll=poll, debounce=debounce, interval=interval)
+        autostart_result = False
+        warning = None
+        if autostart:
+            import winreg
 
-        cmd = daemon_command(state, poll=poll, debounce=debounce, interval=interval)
-        cmdline = subprocess.list2cmdline(cmd)
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, WIN_RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
-            winreg.SetValueEx(key, WIN_RUN_NAME, 0, winreg.REG_SZ, cmdline)
-        pid_file = daemon_pid_path(state)
-        _stop_pid_file(pid_file)
-        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        proc = subprocess.Popen(
-            cmd, cwd=str(state), env=clean_daemon_env(), stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags,
-        )
-        pid_file.write_text(str(proc.pid), encoding="utf-8")
-        return {
-            "status": "installed", "platform": "windows", "autostart": f"HKCU\\{WIN_RUN_KEY}\\{WIN_RUN_NAME}",
-            "pid": proc.pid, "executable": cmd[0], "log_file": str(log_file),
+            cmdline = subprocess.list2cmdline(cmd)
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, WIN_RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+                    winreg.SetValueEx(key, WIN_RUN_NAME, 0, winreg.REG_SZ, cmdline)
+                autostart_result = f"HKCU\\{WIN_RUN_KEY}\\{WIN_RUN_NAME}"
+            except OSError as error:
+                autostart_result = "blocked"
+                warning = (
+                    f"Autostart registry entry was blocked ({error}); background watcher is still running "
+                    f"for this session. Use 'sameproject.py daemon start' to run without touching startup registry."
+                )
+        result = {
+            "status": "installed" if autostart else "started", "platform": "windows",
+            "autostart": autostart_result, "pid": pid, "executable": cmd[0], "log_file": str(log_file),
         }
+        if warning:
+            result["warning"] = warning
+        return result
 
     # Linux fallback: detached background process + systemd user unit file
     unit_dir = Path.home() / ".config/systemd/user"
@@ -273,8 +323,8 @@ def install_daemon(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
     return {"status": "installed", "platform": sys.platform, "unit_file": str(unit_file), "log_file": str(log_file)}
 
 
-def restart_daemon(state_root, *, poll=1.0, debounce=1.5, interval=20.0):
-    result = install_daemon(state_root, poll=poll, debounce=debounce, interval=interval)
+def restart_daemon(state_root, *, poll=1.0, debounce=1.5, interval=20.0, autostart=True):
+    result = install_daemon(state_root, poll=poll, debounce=debounce, interval=interval, autostart=autostart)
     return {**result, "status": "restarted"}
 
 
