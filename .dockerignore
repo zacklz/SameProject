@@ -6,4 +6,5 @@
 !sync_server.py
 !workspace_fs.py
 !sync_index.py
+!sync_mcp.py
 !web_ui.py
