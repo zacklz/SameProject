@@ -14,7 +14,8 @@ from flask import Flask, Response, abort, make_response, request, send_file
 from waitress import serve
 
 from handoff import (
-    check_version, file_digest, id_string, latest_version, project_directory, relative_path, slug, validate_manifest,
+    check_version, env_sync_enabled, file_digest, id_string, latest_version, project_directory, relative_path, slug,
+    validate_manifest,
 )
 from sync_index import SyncIndex, check_sha256
 from sync_transport import (
@@ -27,17 +28,18 @@ LOGIN_WINDOW_SECONDS = 300
 MAX_LOGIN_FAILURES = 10
 
 
-def create_app(data, token=None, *, web_user=None, web_password=None, storage=None, mirror=None):
+def create_app(data, token=None, *, web_user=None, web_password=None, storage=None, mirror=None, allow_env=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_BLOB_BYTES
     data = Path(data)
+    allow_env_flag = env_sync_enabled(allow_env)
     raw_storage = storage if storage is not None else os.environ.get("SAMEPROJECT_STORAGE", "").strip()
     raw_mirror = mirror if mirror is not None else os.environ.get("SAMEPROJECT_MIRROR", "").strip()
     storage_path = Path(raw_storage) if raw_storage else None
     mirror_path = Path(raw_mirror) if raw_mirror else None
     projects = (storage_path / "v1-projects") if storage_path is not None else (data / "projects")
     projects.mkdir(mode=0o700, parents=True, exist_ok=True)
-    index = SyncIndex(data / "sync", storage_root=storage_path, mirror_root=mirror_path)
+    index = SyncIndex(data / "sync", storage_root=storage_path, mirror_root=mirror_path, allow_env=allow_env_flag)
     master_auth = f"Bearer {token}".encode() if token else None
     web_user = (web_user if web_user is not None else os.environ.get("SAMEPROJECT_WEB_USER", "")).strip()
     web_password = web_password if web_password is not None else os.environ.get("SAMEPROJECT_WEB_PASSWORD", "")
@@ -257,7 +259,7 @@ def create_app(data, token=None, *, web_user=None, web_password=None, storage=No
     def api_project_raw(project):
         try:
             slug(project)
-            rel = relative_path(request.args.get("path", ""), portable=True).as_posix()
+            rel = relative_path(request.args.get("path", ""), portable=True, allow_env=allow_env_flag).as_posix()
             version = request.args.get("version")
             if version:
                 check_version(version)
@@ -289,7 +291,7 @@ def create_app(data, token=None, *, web_user=None, web_password=None, storage=No
         try:
             slug(project)
             payload = request.get_json(silent=True) or {}
-            rel = relative_path(str(payload.get("path", "")), portable=True).as_posix()
+            rel = relative_path(str(payload.get("path", "")), portable=True, allow_env=allow_env_flag).as_posix()
             content = payload.get("content")
             if not isinstance(content, str):
                 abort(400)
@@ -315,7 +317,7 @@ def create_app(data, token=None, *, web_user=None, web_password=None, storage=No
         put_files = {}
         try:
             for item in uploaded:
-                rel = relative_path(item.filename or "", portable=True).as_posix()
+                rel = relative_path(item.filename or "", portable=True, allow_env=allow_env_flag).as_posix()
                 raw_bytes = item.read(MAX_BYTES + 1)
                 if len(raw_bytes) > MAX_BYTES:
                     abort(413)
@@ -332,8 +334,8 @@ def create_app(data, token=None, *, web_user=None, web_password=None, storage=No
         try:
             slug(project)
             payload = request.get_json(silent=True) or {}
-            src = relative_path(str(payload.get("source", "")), portable=True).as_posix()
-            dst = relative_path(str(payload.get("target", "")), portable=True).as_posix()
+            src = relative_path(str(payload.get("source", "")), portable=True, allow_env=allow_env_flag).as_posix()
+            dst = relative_path(str(payload.get("target", "")), portable=True, allow_env=allow_env_flag).as_posix()
         except ValueError as error:
             return {"error": str(error)}, 400
         try:
@@ -345,7 +347,7 @@ def create_app(data, token=None, *, web_user=None, web_password=None, storage=No
     def api_delete_file(project):
         try:
             slug(project)
-            rel = relative_path(request.args.get("path", ""), portable=True).as_posix()
+            rel = relative_path(request.args.get("path", ""), portable=True, allow_env=allow_env_flag).as_posix()
         except ValueError as error:
             return {"error": str(error)}, 400
         try:
@@ -370,7 +372,7 @@ def create_app(data, token=None, *, web_user=None, web_password=None, storage=No
             version = check_version(payload.get("version"))
             target_file = payload.get("file")
             if target_file is not None:
-                target_file = relative_path(str(target_file), portable=True).as_posix()
+                target_file = relative_path(str(target_file), portable=True, allow_env=allow_env_flag).as_posix()
         except ValueError as error:
             return {"error": str(error)}, 400
         return index.commit_web_change(
@@ -437,7 +439,7 @@ def create_app(data, token=None, *, web_user=None, web_password=None, storage=No
                 if format == 2:
                     target.flush()
                     os.fsync(target.fileno())
-            return verify_bundle(incoming, project, version, format=format)[0]
+            return verify_bundle(incoming, project, version, format=format, allow_env=allow_env_flag)[0]
         except ValueError:
             abort(400)
 
@@ -470,7 +472,7 @@ def create_app(data, token=None, *, web_user=None, web_password=None, storage=No
             version = check_version(payload.get("version"))
             target_file = payload.get("file")
             if target_file is not None:
-                target_file = relative_path(str(target_file), portable=True).as_posix()
+                target_file = relative_path(str(target_file), portable=True, allow_env=allow_env_flag).as_posix()
         except ValueError as error:
             return {"error": str(error)}, 400
         return index.commit_web_change(
@@ -565,7 +567,7 @@ def create_app(data, token=None, *, web_user=None, web_password=None, storage=No
         try:
             manifest = json.loads(request.get_data(cache=False))
             version = manifest.get("version") if isinstance(manifest, dict) else None
-            validate_manifest(manifest, project, version, format=2)
+            validate_manifest(manifest, project, version, format=2, allow_env=allow_env_flag)
             if manifest["request_id"] != request_id:
                 abort(400)
         except ValueError:

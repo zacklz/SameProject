@@ -9,7 +9,9 @@ import sys
 
 import handoff
 import sync_transport
-from sync_client import SyncClient, join, list_registered, login_cli, logout_cli, register, remote_projects
+from sync_client import (
+    SyncClient, configure_binding, join, list_registered, login_cli, logout_cli, register, remote_projects,
+)
 from sync_daemon import daemon_status, install_daemon, restart_daemon, start_daemon, stop_daemon, uninstall_daemon
 from sync_harness import harness_status, sync_harnesses, uninstall_harnesses
 from sync_watcher import make_log_reporter, run_agent, watch, watch_all
@@ -114,6 +116,8 @@ def main():
             action.add_argument("--companion", action="store_true",
                                 help="OneDrive/iCloud companion mode: keep source folder read-only and sync handoff notes + workspace index")
             action.add_argument("--ignore", action="append", default=[], help="Glob pattern to exclude in directory mode")
+            action.add_argument("--include-env", action="store_true",
+                                help="Opt-in to sync .env / *.env files and secrets/ (requires SAMEPROJECT_ALLOW_ENV=1 on server)")
             action.add_argument("--server")
             action.add_argument("--allow-http", action="store_true")
             action.set_defaults(action=register if name == "register" else join)
@@ -175,6 +179,16 @@ def main():
     list_parser = commands.add_parser("list", help="List locally registered sync projects")
     list_parser.add_argument("--state", type=Path, default=Path.home() / ".sameproject")
     list_parser.set_defaults(action=list_registered)
+
+    config_parser = commands.add_parser("config", help="Update options on an existing local project binding")
+    config_parser.add_argument("--project", required=True)
+    config_parser.add_argument("--state", type=Path, default=Path.home() / ".sameproject")
+    env_group = config_parser.add_mutually_exclusive_group()
+    env_group.add_argument("--include-env", dest="include_env", action="store_true", default=None,
+                           help="Enable .env / *.env sync for this project")
+    env_group.add_argument("--no-include-env", dest="include_env", action="store_false",
+                           help="Disable .env / *.env sync for this project")
+    config_parser.set_defaults(action=configure_binding)
 
     projects_parser = commands.add_parser("projects", help="List projects available on the sync server")
     projects_parser.add_argument("--server")

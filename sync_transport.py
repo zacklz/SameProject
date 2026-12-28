@@ -90,7 +90,7 @@ def pack_bundle(path, manifest, files):
         raise ValueError("The bundle exceeds the 100 MiB limit.")
 
 
-def verify_bundle(path, project, version=None, workspace=None, *, format=1):
+def verify_bundle(path, project, version=None, workspace=None, *, format=1, allow_env=None):
     try:
         with ZipFile(path) as archive:
             members = archive.infolist()
@@ -113,7 +113,7 @@ def verify_bundle(path, project, version=None, workspace=None, *, format=1):
             manifest = json.loads(archive.read(manifest_info))
             if version is None and isinstance(manifest, dict):
                 version = manifest.get("version")
-            files = validate_manifest(manifest, project, version, format=format)
+            files = validate_manifest(manifest, project, version, format=format, allow_env=allow_env)
             names = {f"workspace/{relative.as_posix()}" for relative, _ in files}
             if names | {"manifest.json"} != set(by_name):
                 raise ValueError("Bundle contents do not match the manifest.")
@@ -331,7 +331,10 @@ class SyncRemote:
             if response is None:
                 return None
             manifest = self.read_json(response, limit=MAX_MANIFEST_BYTES)
-        files = validate_manifest(manifest, self.args.project, version, format=2)
+        files = validate_manifest(
+            manifest, self.args.project, version, format=2,
+            allow_env=getattr(self.args, "include_env", None),
+        )
         if manifest_hash(manifest) != head["manifest_sha256"]:
             raise ValueError("The sync server head does not match its manifest.")
         return manifest, files
@@ -384,7 +387,10 @@ class SyncRemote:
                     raise ValueError("The sync server returned an invalid content type.")
                 with archive.open("xb") as output:
                     copy_limited(response, output)
-            manifest, files = verify_bundle(archive, self.args.project, version, workspace, format=2)
+            manifest, files = verify_bundle(
+                archive, self.args.project, version, workspace, format=2,
+                allow_env=getattr(self.args, "include_env", None),
+            )
             if manifest_hash(manifest) != head["manifest_sha256"]:
                 raise ValueError("The sync server head does not match its manifest.")
             yield [(relative, workspace / relative) for relative, _ in files]

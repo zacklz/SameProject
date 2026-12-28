@@ -264,12 +264,14 @@ class ContinuousSyncV21Test(unittest.TestCase):
         join(b_args)
         client_b = SyncClient(b_args)
 
-        # Trigger MAX_APPLIED_BACKUPS + 3 in-place updates on Device B -> old .applied-* dirs are pruned!
+        # Trigger MAX_APPLIED_BACKUPS + 3 in-place updates on Device B -> zero clutter in workspace.parent,
+        # and old applied-* backups live inside ~/.sameproject/projects/<project>/journals (pruned to MAX_APPLIED_BACKUPS)!
         for idx in range(1, MAX_APPLIED_BACKUPS + 4):
             (ws_a / "note.md").write_text(f"v{idx}\n", encoding="utf-8")
             client_a.sync()
             client_b.sync()
-        applied_dirs = list(self.root.glob(".clean-b.sameproject-merge.applied-*"))
+        self.assertEqual(list(self.root.glob(".clean-b.sameproject*")), [])
+        applied_dirs = list((st_b / "projects/clean-proj/journals").glob("applied-*"))
         self.assertEqual(len(applied_dirs), MAX_APPLIED_BACKUPS)
 
         # Trigger a conflict -> conflict report is stored inside st_b/projects/clean-proj/conflicts, NOT self.root!

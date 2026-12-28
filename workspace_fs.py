@@ -41,12 +41,14 @@ def workspace_path(path):
     return absolute.parent.resolve() / absolute.name
 
 
-def lock_path(destination):
+def lock_path(destination, lock_dir=None):
+    if lock_dir is not None:
+        return Path(lock_dir) / "workspace.lock"
     return destination.with_name(f".{destination.name}.sameproject.lock")
 
 
 @contextmanager
-def workspace_lock(destination):
+def workspace_lock(destination, *, lock_dir=None):
     """Keep a stable file for the OS lock. File presence does not mean it is held."""
     legacy = destination.with_name(f".{destination.name}.sameproject-lock")
     if entry_stat(legacy) is not None:
@@ -55,7 +57,7 @@ def workspace_lock(destination):
             "then move this marker aside and retry."
         )
 
-    path = lock_path(destination)
+    path = lock_path(destination, lock_dir=lock_dir)
     existing = entry_stat(path)
     if existing is not None and not stat.S_ISREG(existing.st_mode):
         raise ValueError(f"Invalid workspace lock file: {path}")

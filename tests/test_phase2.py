@@ -506,6 +506,75 @@ class Phase2IntegrationTest(unittest.TestCase):
         self.assertEqual(un["removed_count"], 4)
         self.assertTrue((ws / "HANDOFF.md").is_file())
 
+    def test_opt_in_env_and_secrets_sync_while_default_stays_blocked(self):
+        from sync_client import configure_binding
+        from sync_server import create_app
+        from werkzeug.serving import make_server
+
+        # Default server (allow_env=False) still blocks .env and secrets/
+        tc_default = self.app.test_client()
+        tc_default.post("/api/auth/login", json={"username": self.web_user, "password": self.web_pass})
+        hdr = {"X-Requested-With": "sameproject-web"}
+        self.assertEqual(
+            tc_default.put("/api/projects/def-sec/file", json={"path": ".env", "content": "A=1\n"}, headers=hdr).status_code,
+            400,
+        )
+        self.assertIn("reveal-env-btn", tc_default.get("/").get_data(as_text=True))
+
+        # Opt-in server (allow_env=True) accepts .env and secrets/*.env while still rejecting .ssh/id_rsa
+        env_data = self.root / "env-server-data"
+        env_mirror = self.root / "env-mirror"
+        env_app = create_app(
+            env_data, self.master_token,
+            web_user=self.web_user, web_password=self.web_pass,
+            mirror=env_mirror, allow_env=True,
+        )
+        srv = make_server("127.0.0.1", 0, env_app)
+        t = Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            env_url = f"http://127.0.0.1:{srv.server_port}"
+            ws_a = self.root / "env-ws-a"
+            ws_b = self.root / "env-ws-b"
+            (ws_a / "secrets").mkdir(parents=True)
+            (ws_a / ".env").write_text("API_KEY=demo\n", encoding="utf-8")
+            (ws_a / ".env.local").write_text("LOCAL=1\n", encoding="utf-8")
+            (ws_a / "secrets" / "nas.env").write_text("NAS_HOST=192.168.31.223\n", encoding="utf-8")
+            (ws_a / "notes.md").write_text("# Notes\n", encoding="utf-8")
+            (ws_a / ".DS_Store").write_bytes(b"junk")
+
+            st_a = self.root / "env-st-a"
+            st_b = self.root / "env-st-b"
+            with patch.dict(os.environ, {"SAMEPROJECT_TOKEN": self.master_token}):
+                reg_args = SimpleNamespace(
+                    project="env-proj", state=st_a, workspace=ws_a, server=env_url,
+                    allow_http=True, all=True, dir=[], file=[], ignore=[], companion=False, include_env=False,
+                )
+                register(reg_args)
+                SyncClient(reg_args).sync()
+                # Before enabling include_env, .env is NOT synced
+                self.assertFalse((env_mirror / "env-proj" / ".env").exists())
+                # Enable via configure_binding and re-sync -> .env & secrets/nas.env synced, .DS_Store still ignored
+                cfg = configure_binding(SimpleNamespace(project="env-proj", state=st_a, include_env=True))
+                self.assertTrue(cfg["include_env"])
+                SyncClient(reg_args).sync()
+                self.assertEqual((env_mirror / "env-proj" / ".env").read_text(encoding="utf-8"), "API_KEY=demo\n")
+                self.assertEqual((env_mirror / "env-proj" / ".env.local").read_text(encoding="utf-8"), "LOCAL=1\n")
+                self.assertEqual((env_mirror / "env-proj" / "secrets" / "nas.env").read_text(encoding="utf-8"), "NAS_HOST=192.168.31.223\n")
+                self.assertFalse((env_mirror / "env-proj" / ".DS_Store").exists())
+
+                # Second device joins with include_env=True and receives .env files cleanly
+                join_args = SimpleNamespace(
+                    project="env-proj", state=st_b, workspace=ws_b, server=env_url,
+                    allow_http=True, all=True, dir=[], file=[], ignore=[], companion=False, include_env=True,
+                )
+                join(join_args)
+                self.assertEqual((ws_b / ".env").read_text(encoding="utf-8"), "API_KEY=demo\n")
+                self.assertEqual((ws_b / "secrets" / "nas.env").read_text(encoding="utf-8"), "NAS_HOST=192.168.31.223\n")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

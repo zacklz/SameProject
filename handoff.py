@@ -37,13 +37,25 @@ def slug(value):
     return value
 
 
-def relative_path(value, *, portable=False):
+def is_env_filename(name):
+    lower = name.casefold()
+    return lower == ".env" or lower.startswith(".env.") or lower.endswith(".env")
+
+
+def env_sync_enabled(allow_env=None):
+    if allow_env is not None:
+        return bool(allow_env)
+    return os.environ.get("SAMEPROJECT_ALLOW_ENV", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def relative_path(value, *, portable=False, allow_env=None):
     path = PurePosixPath(value)
     if not value or "\\" in value or any(ord(char) < 32 for char in value):
         raise ValueError(f"Invalid project path: {value!r}")
     if any(part in {"", ".", ".."} for part in value.split("/")):
         raise ValueError(f"Use a relative project path: {value!r}")
-    for part in path.parts:
+    allow = env_sync_enabled(allow_env)
+    for idx, part in enumerate(path.parts):
         if (portable or os.name == "nt") and (
             any(char in part for char in '<>:"|?*')
             or part.endswith((" ", "."))
@@ -51,6 +63,12 @@ def relative_path(value, *, portable=False):
         ):
             raise ValueError(f"Invalid Windows project path: {value!r}")
         lower = part.casefold()
+        if allow and lower == "secrets" and idx < len(path.parts) - 1:
+            continue
+        if allow and lower == "secrets" and len(path.parts) == 1:
+            continue
+        if allow and idx == len(path.parts) - 1 and is_env_filename(part):
+            continue
         if lower in RESTRICTED or lower.startswith((".env", "credentials.")):
             raise ValueError(f"Excluded from handoff: {value}")
     if path.suffix.casefold() in RESTRICTED_SUFFIXES:
@@ -58,11 +76,11 @@ def relative_path(value, *, portable=False):
     return path
 
 
-def check_workspace_paths(paths, *, portable=False):
+def check_workspace_paths(paths, *, portable=False, allow_env=None):
     names = set()
     spellings = {}
     for relative in paths:
-        parts = relative_path(relative.as_posix(), portable=portable).parts
+        parts = relative_path(relative.as_posix(), portable=portable, allow_env=allow_env).parts
         lower = tuple(normalize("NFC", part).casefold() for part in parts)
         if (
             any(part in PRIVATE_NAMES or part in PRIVATE_DIRS for part in lower)
@@ -238,10 +256,10 @@ def latest_version(versions):
     return max(candidates)[1] if candidates else None
 
 
-def validate_manifest(manifest, project, version, *, format=1):
+def validate_manifest(manifest, project, version, *, format=1, allow_env=None):
     timestamp = version_time(version)
     if format == 2:
-        return validate_update(manifest, project, version, timestamp)
+        return validate_update(manifest, project, version, timestamp, allow_env=allow_env)
     if not isinstance(manifest, dict) or (
         manifest.get("format"), manifest.get("project"), manifest.get("version")
     ) != (1, project, version):
@@ -282,7 +300,7 @@ def validate_manifest(manifest, project, version, *, format=1):
     return validated
 
 
-def validate_update(manifest, project, version, timestamp):
+def validate_update(manifest, project, version, timestamp, *, allow_env=None):
     keys = {"format", "project_id", "device_id", "base_version", "request_id", "version", "saved_at", "files"}
     if (not isinstance(manifest, dict) or set(manifest) != keys
             or (manifest["format"], manifest["project_id"], manifest["version"]) != (2, project, version)
@@ -302,11 +320,11 @@ def validate_update(manifest, project, version, timestamp):
                 or not isinstance(entry["path"], str) or not isinstance(entry["sha256"], str)
                 or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])):
             raise ValueError("The sync update contains an invalid file entry.")
-        relative = relative_path(entry["path"], portable=True)
+        relative = relative_path(entry["path"], portable=True, allow_env=allow_env)
         if any(part.casefold() in {".agents", ".obsidian"} for part in relative.parts):
             raise ValueError(f"Excluded from continuous sync: {relative}")
         files.append((relative, entry["sha256"]))
-    check_workspace_paths((relative for relative, _ in files), portable=True)
+    check_workspace_paths((relative for relative, _ in files), portable=True, allow_env=allow_env)
     return files
 
 

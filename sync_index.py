@@ -164,7 +164,8 @@ def _copy_to_mirror(src_path, dst_path):
 
 
 class SyncIndex:
-    def __init__(self, root, *, storage_root=None, mirror_root=None):
+    def __init__(self, root, *, storage_root=None, mirror_root=None, allow_env=None):
+        self.allow_env = allow_env
         self.root = Path(root)
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         entry_stat(self.root)
@@ -210,7 +211,7 @@ class SyncIndex:
 
         # Remove files deleted in this revision
         for rel_str in sorted(set(old_map) - set(new_map)):
-            rel = relative_path(rel_str, portable=True)
+            rel = relative_path(rel_str, portable=True, allow_env=self.allow_env)
             target = project_dir / rel
             if target.exists() and not target.is_symlink():
                 target.unlink()
@@ -224,7 +225,7 @@ class SyncIndex:
 
         # Materialize added/modified files (or any file missing on mirror)
         for rel_str, digest in sorted(new_map.items()):
-            rel = relative_path(rel_str, portable=True)
+            rel = relative_path(rel_str, portable=True, allow_env=self.allow_env)
             target = project_dir / rel
             if old_map.get(rel_str) == digest and target.is_file() and not target.is_symlink():
                 continue
@@ -578,7 +579,7 @@ class SyncIndex:
             if target_manifest is None:
                 return {"error": "version_not_found"}, 404
             if restore_file is not None:
-                norm = relative_path(restore_file, portable=True).as_posix()
+                norm = relative_path(restore_file, portable=True, allow_env=self.allow_env).as_posix()
                 match = next((item for item in target_manifest["files"] if item["path"] == norm), None)
                 if match is None:
                     return {"error": "file_not_found_in_version"}, 404
@@ -588,29 +589,29 @@ class SyncIndex:
         else:
             if rename_pair is not None:
                 src_raw, dst_raw = rename_pair
-                src = relative_path(src_raw, portable=True).as_posix()
-                dst = relative_path(dst_raw, portable=True).as_posix()
+                src = relative_path(src_raw, portable=True, allow_env=self.allow_env).as_posix()
+                dst = relative_path(dst_raw, portable=True, allow_env=self.allow_env).as_posix()
                 if src not in file_map:
                     return {"error": "source_not_found"}, 404
                 if dst in file_map and dst != src:
                     return {"error": "target_exists"}, 409
                 file_map[dst] = file_map.pop(src)
             for raw_path in (delete_paths or []):
-                norm = relative_path(raw_path, portable=True).as_posix()
+                norm = relative_path(raw_path, portable=True, allow_env=self.allow_env).as_posix()
                 if norm not in file_map:
                     return {"error": "file_not_found"}, 404
                 del file_map[norm]
             for raw_path, data in (put_files or {}).items():
-                rel = relative_path(raw_path, portable=True)
+                rel = relative_path(raw_path, portable=True, allow_env=self.allow_env)
                 if any(part.casefold() in {".agents", ".obsidian"} for part in rel.parts):
                     raise ValueError(f"Excluded from continuous sync: {rel}")
                 file_map[rel.as_posix()] = self.store_blob_bytes(data)
 
         if file_map:
-            check_workspace_paths([PurePosixPath(p) for p in file_map], portable=True)
+            check_workspace_paths([PurePosixPath(p) for p in file_map], portable=True, allow_env=self.allow_env)
         entries = [(PurePosixPath(p), None, h) for p, h in sorted(file_map.items())]
         manifest = update_manifest(project, WEB_DEVICE_ID, base_version, uuid4().hex, entries)
-        validate_manifest(manifest, project, manifest["version"], format=2)
+        validate_manifest(manifest, project, manifest["version"], format=2, allow_env=self.allow_env)
         return self.publish_blobs(manifest, action=action)
 
     def device_label_map(self):

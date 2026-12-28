@@ -1574,8 +1574,11 @@ function isHtmlFile(path) {
 function isMarkdownFile(path) {
   return /\.(md|markdown)$/i.test(path);
 }
+function isEnvFile(path) {
+  return /(^|\/)(\.env(\..+)?|[^/]+\.env)$/i.test(path);
+}
 function isTextFile(path) {
-  return /\.(md|markdown|txt|json|yaml|yml|toml|py|js|ts|tsx|jsx|html|htm|css|scss|sh|ps1|csv|xml|svg|ini|conf|log)$/i.test(path);
+  return isEnvFile(path) || /\.(md|markdown|txt|json|yaml|yml|toml|py|js|ts|tsx|jsx|html|htm|css|scss|sh|ps1|csv|xml|svg|ini|conf|log)$/i.test(path);
 }
 function isImageFile(path) {
   return /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(path);
@@ -1726,6 +1729,20 @@ async function openFile(path, {updateHash = true} = {}) {
   if (state.file !== path) return;
   state.rawText = text;
   state.loadedFile = path;
+  if (isEnvFile(path)) {
+    viewer.innerHTML = `<div class="card" style="text-align:center;padding:38px 28px">
+      <div class="empty-ico" style="margin:0 auto 14px;width:54px;height:54px">${ICONS.key}</div>
+      <h3 style="margin:0 0 8px;word-break:break-all">${esc(path)}</h3>
+      <p style="color:var(--muted);max-width:480px;margin:0 auto 20px">该文件属于敏感环境变量（<code>.env</code>），已安全同步至私有 NAS。为防旁人窥屏，网页端默认遮罩内容。</p>
+      <div style="display:flex;gap:10px;justify-content:center">
+        <button class="primary" id="reveal-env-btn">显示原文</button>
+        <a href="${dlUrl}" style="text-decoration:none"><button type="button">下载到本地</button></a>
+      </div>
+    </div>`;
+    const btn = $('reveal-env-btn');
+    if (btn) btn.onclick = () => renderLoadedTextContent();
+    return;
+  }
   renderLoadedTextContent();
 }
 

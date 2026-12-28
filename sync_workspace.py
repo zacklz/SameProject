@@ -124,7 +124,18 @@ def read_workspace(root, paths, *, total_limit=MAX_WORKSPACE_BYTES):
     return result
 
 
-def journal_path(root):
+def _same_filesystem(path_a, path_b):
+    try:
+        return os.stat(path_a).st_dev == os.stat(path_b).st_dev
+    except OSError:
+        return False
+
+
+def journal_path(root, journal_dir=None):
+    if journal_dir is not None:
+        jdir = Path(journal_dir)
+        if jdir.is_dir() and _same_filesystem(root, jdir):
+            return jdir / "pending"
     return root.with_name(f".{root.name}.sameproject-merge")
 
 
@@ -150,9 +161,9 @@ def _stage_value(value, target):
     return checksum(value)
 
 
-def prepare(root, binding, project, previous, desired, baseline, head):
-    journal = journal_path(root)
-    with TemporaryDirectory(prefix=".sync-prepare-", dir=root.parent) as temporary:
+def prepare(root, binding, project, previous, desired, baseline, head, *, journal_dir=None):
+    journal = journal_path(root, journal_dir=journal_dir)
+    with TemporaryDirectory(prefix=".sync-prepare-", dir=journal.parent) as temporary:
         stage = Path(temporary)
         changes = []
         for path in sorted(previous.keys() | desired.keys()):
@@ -213,10 +224,11 @@ def archive_deleted_to_trash(trash_dir, deleted_items, *, retention_days=TRASH_R
     prune_trash(trash_dir, retention_days=retention_days)
 
 
-def prune_applied_backups(journal, *, keep=MAX_APPLIED_BACKUPS):
-    prefix = f"{journal.name}.applied-"
+def prune_applied_backups(backup_parent, prefix, *, keep=MAX_APPLIED_BACKUPS):
+    if entry_stat(backup_parent) is None:
+        return
     backups = []
-    for entry in journal.parent.iterdir():
+    for entry in backup_parent.iterdir():
         if not entry.name.startswith(prefix):
             continue
         info = entry_stat(entry)
@@ -227,15 +239,27 @@ def prune_applied_backups(journal, *, keep=MAX_APPLIED_BACKUPS):
         shutil.rmtree(obsolete, ignore_errors=True)
 
 
-def retire(journal, keep_preimages):
+def retire(journal, keep_preimages, *, archive_dir=None):
     if keep_preimages:
-        # An editor can still hold an open descriptor to a displaced file.
-        # Retain that inode after completion so later writes also remain recoverable,
-        # while capping historical preimage directories to prevent unbounded growth.
-        saved = journal.with_name(f"{journal.name}.applied-{uuid4().hex}")
+        # Retain displaced preimage inodes while keeping workspace parent spotless (archive inside ~/.sameproject).
+        if archive_dir is not None:
+            dest_parent = Path(archive_dir)
+            dest_parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            prefix = "applied-"
+            saved = dest_parent / f"{prefix}{uuid4().hex}"
+            if _same_filesystem(journal, dest_parent):
+                rename_new(journal, saved)
+            else:
+                shutil.move(str(journal), str(saved))
+            sync_directory(dest_parent)
+            sync_directory(journal.parent)
+            prune_applied_backups(dest_parent, prefix)
+            return
+        prefix = f"{journal.name}.applied-"
+        saved = journal.with_name(f"{prefix}{uuid4().hex}")
         rename_new(journal, saved)
         sync_directory(journal.parent)
-        prune_applied_backups(journal)
+        prune_applied_backups(journal.parent, prefix)
         return
     with TemporaryDirectory(prefix=".sync-complete-", dir=journal.parent) as temporary:
         rename_new(journal, Path(temporary) / "journal")
@@ -260,10 +284,13 @@ def _workspace_digest(root, path):
     return stream_file_digest(target, MAX_BLOB_BYTES)
 
 
-def recover(root, binding, project, commit, *, trash_dir=None, trash_days=TRASH_RETENTION_DAYS):
-    journal = journal_path(root)
+def recover(root, binding, project, commit, *, trash_dir=None, trash_days=TRASH_RETENTION_DAYS, journal_dir=None, allow_env=None):
+    journal = journal_path(root, journal_dir=journal_dir)
     if entry_stat(journal) is None:
-        return False
+        legacy = journal_path(root)
+        if legacy == journal or entry_stat(legacy) is None:
+            return False
+        journal = legacy
     record = json.loads(read_file(journal / "journal.json"))
     if record.get("mode") != "sync":
         finish_transaction(journal, root, project)
@@ -273,8 +300,8 @@ def recover(root, binding, project, commit, *, trash_dir=None, trash_days=TRASH_
     ):
         raise ValueError(f"This pending sync belongs to a different workspace binding: {journal}")
     identity = tuple(record["identity"])
-    changes = [(relative_path(item["path"], portable=True), item) for item in record["changes"]]
-    check_workspace_paths((path for path, _ in changes), portable=True)
+    changes = [(relative_path(item["path"], portable=True, allow_env=allow_env), item) for item in record["changes"]]
+    check_workspace_paths((path for path, _ in changes), portable=True, allow_env=allow_env)
     indexed = {}
     base_hash, incoming_hash = {}, {}
     for index, (path, item) in enumerate(changes):
@@ -397,5 +424,5 @@ def recover(root, binding, project, commit, *, trash_dir=None, trash_days=TRASH_
     verify_current(allow_before=False)
     archive_deleted_to_trash(trash_dir, deleted_items, retention_days=trash_days)
     commit(record["baseline"], record["head"])
-    retire(journal, bool(base_hash))
+    retire(journal, bool(base_hash), archive_dir=journal_dir)
     return True

@@ -17,8 +17,8 @@ import unicodedata
 from uuid import uuid4
 
 from handoff import (
-    canonical_manifest, check_version, check_workspace_paths, file_digest, id_string, relative_path, slug,
-    update_manifest, validate_manifest,
+    canonical_manifest, check_version, check_workspace_paths, file_digest, id_string, is_env_filename, relative_path,
+    slug, update_manifest, validate_manifest,
 )
 from sync_harness import refresh_harness_state_if_installed
 from sync_merge import checksum, merge_trees, record_sync_conflicts
@@ -171,13 +171,13 @@ def read_json(path):
     return record
 
 
-def normalize_dir_spec(value):
+def normalize_dir_spec(value, *, allow_env=False):
     cleaned = value.strip()
     if cleaned in {".", "./"}:
         return "."
     cleaned = cleaned.rstrip("/")
-    rel = relative_path(cleaned, portable=True)
-    check_workspace_paths([rel], portable=True)
+    rel = relative_path(cleaned, portable=True, allow_env=allow_env)
+    check_workspace_paths([rel], portable=True, allow_env=allow_env)
     if any(part.casefold() in {".agents", ".obsidian"} or part.startswith(".") for part in rel.parts):
         raise ValueError(f"Excluded from continuous sync directory tracking: {value}")
     return rel.as_posix()
@@ -221,6 +221,7 @@ def register(args):
     companion = bool(getattr(args, "companion", False))
     companion_source = None
     source_id = None
+    include_env = bool(getattr(args, "include_env", False))
     if companion:
         companion_source = workspace_path(args.workspace.expanduser())
         source_id = workspace_identity(companion_source)
@@ -244,15 +245,15 @@ def register(args):
         track_all = bool(getattr(args, "all", False))
         ignore = parse_ignore_lines(getattr(args, "ignore", None) or [])
 
-        paths = [relative_path(path, portable=True) for path in raw_files]
+        paths = [relative_path(path, portable=True, allow_env=include_env) for path in raw_files]
         if paths:
-            check_workspace_paths(paths, portable=True)
+            check_workspace_paths(paths, portable=True, allow_env=include_env)
         if (len(paths) > MAX_FILES or any(
             part.casefold() in {".agents", ".obsidian"} for path in paths for part in path.parts
         )):
             raise ValueError("Choose a supported set of project files for continuous sync.")
 
-        dirs = ["."] if track_all else sorted({normalize_dir_spec(item) for item in raw_dirs})
+        dirs = ["."] if track_all else sorted({normalize_dir_spec(item, allow_env=include_env) for item in raw_dirs})
         if "." in dirs:
             dirs = ["."]
         if not paths and not dirs:
@@ -272,6 +273,7 @@ def register(args):
         "paths": [path.as_posix() for path in paths],
         "companion": companion,
         "companion_source": str(companion_source) if companion_source is not None else None,
+        "include_env": include_env,
     }
     with workspace_lock(projects):
         directory = projects / project
@@ -339,6 +341,20 @@ def join(args):
     result = SyncClient(args).sync()
     refresh_harness_state_if_installed(args.state)
     return result
+
+
+def configure_binding(args):
+    state_root = workspace_path(args.state.expanduser())
+    project = slug(args.project)
+    directory = state_root / "projects" / project
+    binding_file = directory / "binding.json"
+    if entry_stat(binding_file) is None:
+        raise ValueError(f"No registered sync workspace for {project}.")
+    binding = read_json(binding_file)
+    if getattr(args, "include_env", None) is not None:
+        binding["include_env"] = bool(args.include_env)
+    write_json(binding_file, binding)
+    return {"status": "configured", "project": project, "include_env": bool(binding.get("include_env", False))}
 
 
 def list_registered(args):
@@ -437,13 +453,14 @@ class SyncClient:
         self.device = id_string(read_json(root / "device.json")["device_id"])
         self.workspace = workspace_path(Path(binding["workspace"]))
         self.companion = bool(binding.get("companion", False))
+        self.include_env = bool(binding.get("include_env", False))
         raw_source = binding.get("companion_source")
         self.companion_source = Path(raw_source).expanduser() if raw_source else None
         self._last_index_refresh = 0.0
-        self.static_paths = {relative_path(path, portable=True) for path in binding.get("paths", [])}
+        self.static_paths = {relative_path(path, portable=True, allow_env=self.include_env) for path in binding.get("paths", [])}
         if self.static_paths:
-            check_workspace_paths(self.static_paths, portable=True)
-        self.dirs = [normalize_dir_spec(item) for item in binding.get("dirs", [])]
+            check_workspace_paths(self.static_paths, portable=True, allow_env=self.include_env)
+        self.dirs = [normalize_dir_spec(item, allow_env=self.include_env) for item in binding.get("dirs", [])]
         self.mode = binding.get("mode", "dirs" if self.dirs else "files")
         self.ignore = parse_ignore_lines(binding.get("ignore", []))
         self.paths = set(self.static_paths)
@@ -454,11 +471,13 @@ class SyncClient:
         self.outbox = self.directory / "outbox"
         self.conflicts = self.directory / "conflicts"
         self.trash = self.directory / "trash"
+        self.journals = self.directory / "journals"
         self.trash_days = int(binding.get("trash_days", TRASH_RETENTION_DAYS))
         entry_stat(self.content)
         entry_stat(self.outbox)
         private_directory(self.conflicts)
         private_directory(self.trash)
+        private_directory(self.journals)
         self.state = {}
 
     def ignore_patterns(self):
@@ -470,19 +489,25 @@ class SyncClient:
             patterns.extend(parse_ignore_lines(data.splitlines()))
         return patterns
 
+    def _rel(self, value):
+        return relative_path(value, portable=True, allow_env=self.include_env)
+
     def path_in_scope(self, relative, patterns=None):
         if relative in self.static_paths:
             return True
         if self.mode != "dirs":
             return False
         parts = relative.parts
-        if any(part.startswith(".") or part.casefold() in IGNORED_DIRS for part in parts):
+        if any(part.startswith(".") or part.casefold() in IGNORED_DIRS for part in parts[:-1]):
             return False
-        if parts[-1].casefold() in IGNORED_FILES:
+        leaf = parts[-1]
+        if leaf.startswith(".") and not (self.include_env and is_env_filename(leaf)):
+            return False
+        if leaf.casefold() in IGNORED_FILES:
             return False
         try:
-            checked = relative_path(relative.as_posix(), portable=True)
-            check_workspace_paths([checked], portable=True)
+            checked = self._rel(relative.as_posix())
+            check_workspace_paths([checked], portable=True, allow_env=self.include_env)
         except ValueError:
             return False
         if any(part.casefold() in {".agents", ".obsidian"} for part in parts):
@@ -525,7 +550,7 @@ class SyncClient:
                         continue
                     rel_posix = candidate.relative_to(self.workspace).as_posix()
                     try:
-                        rel_dir = relative_path(rel_posix, portable=True)
+                        rel_dir = self._rel(rel_posix)
                     except ValueError:
                         continue
                     if matches_ignore(rel_posix, rel_dir.parts, patterns, is_dir=True):
@@ -533,7 +558,7 @@ class SyncClient:
                     kept_dirs.append(name)
                 dirnames[:] = kept_dirs
                 for filename in sorted(filenames):
-                    if filename.startswith(".") or filename.casefold() in IGNORED_FILES:
+                    if (filename.startswith(".") and not (self.include_env and is_env_filename(filename))) or filename.casefold() in IGNORED_FILES:
                         continue
                     candidate = current_path / filename
                     try:
@@ -544,13 +569,13 @@ class SyncClient:
                         continue
                     rel_posix = candidate.relative_to(self.workspace).as_posix()
                     try:
-                        rel = relative_path(rel_posix, portable=True)
+                        rel = self._rel(rel_posix)
                     except ValueError:
                         continue
                     if self.path_in_scope(rel, patterns):
                         discovered.add(rel)
         if discovered:
-            check_workspace_paths(discovered, portable=True)
+            check_workspace_paths(discovered, portable=True, allow_env=self.include_env)
         if len(discovered | self.static_paths) > MAX_FILES:
             raise ValueError(f"Workspace exceeds the {MAX_FILES} tracked file limit. Narrow --dir or add {IGNORE_FILENAME}.")
         return discovered
@@ -561,13 +586,13 @@ class SyncClient:
         patterns = self.ignore_patterns()
         result = set(self.static_paths) | self.discover_local_paths(patterns)
         for name in self.state.get("observed", {}):
-            result.add(relative_path(name, portable=True))
+            result.add(self._rel(name))
         if extra_remote:
             for relative in extra_remote:
                 if self.path_in_scope(relative, patterns):
                     result.add(relative)
         if result:
-            check_workspace_paths(result, portable=True)
+            check_workspace_paths(result, portable=True, allow_env=self.include_env)
         if len(result) > MAX_FILES:
             raise ValueError(f"Workspace exceeds the {MAX_FILES} tracked file limit.")
         return result
@@ -640,7 +665,7 @@ class SyncClient:
             patterns = self.ignore_patterns()
             paths = set(self.static_paths) | self.discover_local_paths(patterns)
             for name in state.get("observed", {}):
-                paths.add(relative_path(name, portable=True))
+                paths.add(self._rel(name))
         else:
             paths = set(self.static_paths)
         signature = {}
@@ -667,7 +692,11 @@ class SyncClient:
             "head": state.get("head"), "queued": len(state["queue"]), "last_success": state.get("last_success"),
             "error": state.get("error"), "warning": state.get("companion_warning"),
             "conflict_directory": state.get("conflict_directory"),
-            "pending_journal": str(journal_path(self.workspace)) if journal_path(self.workspace).is_dir() else None,
+            "pending_journal": (
+                str(journal_path(self.workspace, journal_dir=self.journals))
+                if journal_path(self.workspace, journal_dir=self.journals).is_dir()
+                else (str(journal_path(self.workspace)) if journal_path(self.workspace).is_dir() else None)
+            ),
         }
 
     def save_state(self):
@@ -701,7 +730,7 @@ class SyncClient:
         remaining = MAX_WORKSPACE_BYTES
         result = {}
         for name, digest in snapshot.items():
-            relative = relative_path(name, portable=True)
+            relative = self._rel(name)
             data = read_file(self.blob(digest), min(MAX_BYTES, remaining))
             remaining -= len(data)
             if checksum(data) != digest:
@@ -768,7 +797,7 @@ class SyncClient:
             target = self.blob(digest)
             if entry_stat(target) is not None:
                 continue
-            relative = relative_path(key, portable=True)
+            relative = self._rel(key)
             data = loaded.get(relative)
             if data is not None:
                 self.remember({relative: data})
@@ -863,14 +892,14 @@ class SyncClient:
         observed = set(self.state.get("observed", {}))
         return {
             name: digest for name, digest in snapshot.items()
-            if name in observed or self.path_in_scope(relative_path(name, portable=True), patterns)
+            if name in observed or self.path_in_scope(self._rel(name), patterns)
         }
 
     def project_files(self, tree):
         if self.mode != "dirs":
             return {path: tree[path] for path in self.static_paths if path in tree}
         patterns = self.ignore_patterns()
-        observed = {relative_path(name, portable=True) for name in self.state.get("observed", {})}
+        observed = {self._rel(name) for name in self.state.get("observed", {})}
         return {
             path: data for path, data in tree.items()
             if path in observed or self.path_in_scope(path, patterns)
@@ -905,7 +934,7 @@ class SyncClient:
         large_conflicts = {}
         local_loaded = local_loaded or {}
         for name in need_merge:
-            rel = relative_path(name, portable=True)
+            rel = self._rel(name)
             b_path = self.blob(base_map[name]) if name in base_map else None
             l_path = (self.workspace / rel) if (name in local_map and read_local_disk) else (
                 self.blob(local_map[name]) if name in local_map else None
@@ -973,7 +1002,7 @@ class SyncClient:
                 sync_write(payload, canonical_manifest(manifest))
                 metadata = {"mode": "blobs", "manifest": manifest, "bundle_sha256": file_digest(payload)}
             else:
-                entries = [(relative_path(name), self.blob(digest), digest) for name, digest in snapshot.items()]
+                entries = [(self._rel(name), self.blob(digest), digest) for name, digest in snapshot.items()]
                 archive = stage / "update.zip"
                 pack_bundle(archive, manifest, entries)
                 with archive.open("rb+") as file:
@@ -992,7 +1021,7 @@ class SyncClient:
         entry_stat(directory)
         metadata = read_json(directory / "manifest.json")
         manifest = metadata["manifest"]
-        validate_manifest(manifest, self.project, manifest.get("version"), format=2)
+        validate_manifest(manifest, self.project, manifest.get("version"), format=2, allow_env=self.include_env)
         if manifest["request_id"] != identity or manifest["device_id"] != self.device:
             raise ValueError("Pending request does not match its project binding.")
         if metadata.get("mode") == "blobs":
@@ -1036,10 +1065,10 @@ class SyncClient:
                     if desired == remote_all:
                         break
                     # Only download untouched remote blobs if we will have to fall back to a legacy ZIP.
-                    entries = [(relative_path(name, portable=True), None, digest) for name, digest in desired.items()]
+                    entries = [(self._rel(name), None, digest) for name, digest in desired.items()]
                     manifest = update_manifest(self.project, self.device, head["version"] if head else None,
                                                uuid4().hex, entries)
-                    validate_manifest(manifest, self.project, manifest["version"], format=2)
+                    validate_manifest(manifest, self.project, manifest["version"], format=2, allow_env=self.include_env)
                     if not used_manifest:
                         self.ensure_remote_blobs(desired.values(), head)
                     self.prepare_attempt(item, manifest, desired)
@@ -1064,11 +1093,12 @@ class SyncClient:
         self.save_state()
 
     def resolve(self, against, paths):
-        chosen = {relative_path(path, portable=True) for path in paths}
+        chosen = {self._rel(path) for path in paths}
         check_version(against)
-        with workspace_lock(self.workspace):
+        with workspace_lock(self.workspace, lock_dir=self.directory):
             self.state = read_json(self.directory / "state.json")
-            if entry_stat(journal_path(self.workspace)) is not None:
+            if (entry_stat(journal_path(self.workspace, journal_dir=self.journals)) is not None
+                    or entry_stat(journal_path(self.workspace)) is not None):
                 raise ValueError("Complete the pending workspace journal before resolving an outbound conflict.")
             queue = self.state["queue"]
             if not queue or queue[0]["attempt"] is not None:
@@ -1142,12 +1172,13 @@ class SyncClient:
         return {"project": self.project, "retention_days": self.trash_days, "trash": items}
 
     def sync(self):
-        with workspace_lock(self.workspace):
+        with workspace_lock(self.workspace, lock_dir=self.directory):
             self.state = read_json(self.directory / "state.json")
             try:
                 recovered = recover(
                     self.workspace, self.binding, self.project, self.apply,
                     trash_dir=self.trash, trash_days=self.trash_days,
+                    journal_dir=self.journals, allow_env=self.include_env,
                 )
                 is_empty_join = (
                     self.companion
@@ -1166,7 +1197,7 @@ class SyncClient:
                 else:
                     remote_all, used_manifest = self.remote_snapshot(head)
                     remote = self.project_snapshot(remote_all)
-                    remote_paths = [relative_path(name, portable=True) for name in remote]
+                    remote_paths = [self._rel(name) for name in remote]
                     active = self.tracked_paths(extra_remote=remote_paths)
                     local_hashes, local_loaded = self.workspace_hashes(active)
                     desired, conflicts, base_b, local_b, remote_b = self.merge_snapshots(
@@ -1196,16 +1227,18 @@ class SyncClient:
                         previous_subset = {}
                         desired_subset = {}
                         for name in changed_names:
-                            rel = relative_path(name, portable=True)
+                            rel = self._rel(name)
                             if name in local_hashes:
                                 previous_subset[rel] = local_loaded.get(rel) if rel in local_loaded else (self.workspace / rel)
                             if name in desired:
                                 desired_subset[rel] = self.blob(desired[name])
                         prepare(self.workspace, self.binding, self.project,
-                                previous_subset, desired_subset, remote, version)
+                                previous_subset, desired_subset, remote, version,
+                                journal_dir=self.journals)
                         recover(
                             self.workspace, self.binding, self.project, self.apply,
                             trash_dir=self.trash, trash_days=self.trash_days,
+                            journal_dir=self.journals, allow_env=self.include_env,
                         )
                         cache = self.state.get("stat_cache", {})
                         for name in changed_names:
