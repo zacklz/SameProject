@@ -687,10 +687,10 @@ WEB_HTML = r"""<!DOCTYPE html>
 
       <div class="row-card" id="mcp-card">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">
-          <h3 style="margin:0;font-size:16px">MCP 远程接入（Gemini 任务模式 / Claude / Codex / Cursor）</h3>
+          <h3 style="margin:0;font-size:16px">MCP 远程接入（Streamable HTTP）</h3>
           <span id="mcp-status-pill" class="badge">加载中...</span>
         </div>
-        <p style="margin:0 0 12px;color:var(--muted);font-size:13px">通过标准 MCP Streamable HTTP 协议把同步项目安全暴露给云端或本地 AI Agent，每次 MCP 写入均自动生成不可变快照，随时可一键回滚。</p>
+        <p style="margin:0 0 12px;color:var(--muted);font-size:13px">支持所有兼容标准 MCP（Streamable HTTP）协议的 AI 工具与远程 Agent，按需自由配置各项目读写权限；每次写入均自动生成不可变快照，随时可一键回滚。</p>
         <div class="banner" style="margin-bottom:14px">
           <span>安全硬防护：<code>.env</code>、<code>*.env</code> 与 <code>secrets/</code> 目录<strong>永久禁止</strong>被 MCP 读取、搜索或修改（不受本地 <code>.env</code> 同步开关影响）。</span>
         </div>
@@ -719,18 +719,57 @@ WEB_HTML = r"""<!DOCTYPE html>
           </div>
         </div>
 
-        <div class="prompt-card">
-          <div class="grid-2" style="margin-bottom:8px">
-            <div style="font-size:13px"><strong>MCP 端点地址（Streamable HTTP）</strong></div>
-            <button type="button" class="sm primary" id="copy-mcp-url-btn">复制端点地址</button>
+        <div class="prompt-card" style="margin-bottom:14px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <div style="display:flex;align-items:center"><span class="step-num">01</span><strong>确认本次 MCP 接入使用的令牌</strong></div>
+            <span id="mcp-token-ready-pill" class="badge">未选择明文令牌</span>
           </div>
-          <div id="mcp-endpoint-url" class="token-box" style="margin:0 0 12px;color:#7dd3fc"></div>
+          <p style="margin:0 0 10px;font-size:12.5px;color:var(--muted)">下方文案阅读时令牌始终用 <code>*</code> 遮罩显示；点击复制时会自动填入你确认的真实明文令牌（仅当前页内存暂存，关闭或刷新页面即清空）。</p>
 
-          <div class="grid-2" style="margin-bottom:8px">
-            <div style="font-size:13px"><strong>通用 MCP 客户端配置示例（Bearer 令牌请在上方「设备令牌管理」中新建专用令牌，如 <code>Gemini-MCP</code>）</strong></div>
-            <button type="button" class="sm" id="copy-mcp-cfg-btn">复制 JSON 配置</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px">
+            <select id="mcp-token-select" style="flex:1;min-width:240px"></select>
           </div>
-          <pre id="mcp-config-snippet" class="code-view" style="margin:0"></pre>
+
+          <div id="mcp-token-helper" class="hidden" style="margin-bottom:10px;padding:10px 12px;border:1px dashed var(--border);border-radius:9px;background:var(--surface)">
+            <div id="mcp-token-helper-tip" style="font-size:12px;color:var(--muted);margin-bottom:8px"></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+              <input id="mcp-manual-token" type="password" autocomplete="off" placeholder="粘贴该令牌的明文（仅用于本页复制，不在预览区显示）" style="flex:1;min-width:220px">
+              <button type="button" class="sm primary" id="mcp-apply-manual-btn">确认使用</button>
+              <button type="button" class="sm" id="mcp-rotate-selected-btn">轮换并载入新明文</button>
+            </div>
+          </div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <input id="mcp-new-token-label" type="text" placeholder="或直接新建专用令牌备注，如：云端 Agent / 外部 AI 客户端" style="flex:1;min-width:220px">
+            <button type="button" class="primary" id="mcp-create-token-btn" style="flex-shrink:0">新建令牌并载入</button>
+          </div>
+        </div>
+
+        <div class="prompt-card" style="display:flex;flex-direction:column;gap:14px">
+          <div>
+            <div class="grid-2" style="margin-bottom:8px">
+              <div style="display:flex;align-items:center"><span class="step-num">02</span><strong>复制发给你的 AI 工具 / Harness（阅读时 <code>*</code> 遮罩，复制时含明文）</strong></div>
+              <button type="button" class="sm primary" id="copy-mcp-prompt-btn">复制接入文案</button>
+            </div>
+            <pre id="mcp-harness-prompt" style="margin:0;white-space:pre-wrap;font-family:var(--sans);font-size:13px;line-height:1.65;color:var(--text-2);background:var(--surface);border:1px solid var(--border);border-radius:9px;padding:12px 14px"></pre>
+          </div>
+
+          <div>
+            <div class="grid-2" style="margin-bottom:6px">
+              <div style="font-size:13px"><strong>MCP 端点地址（Streamable HTTP）</strong></div>
+              <button type="button" class="sm" id="copy-mcp-url-btn">复制端点地址</button>
+            </div>
+            <div id="mcp-endpoint-url" class="token-box" style="margin:0;color:#7dd3fc"></div>
+          </div>
+
+          <details>
+            <summary style="cursor:pointer;font-size:12.5px;color:var(--muted)">展开标准 MCP JSON 配置（阅读时 <code>*</code> 遮罩，复制时含明文）</summary>
+            <div class="grid-2" style="margin:10px 0 6px">
+              <span style="font-size:12.5px;color:var(--muted)">适用于支持 JSON 粘贴配置 Remote MCP 的客户端</span>
+              <button type="button" class="sm" id="copy-mcp-cfg-btn">复制 JSON 配置</button>
+            </div>
+            <pre id="mcp-config-snippet" class="code-view" style="margin:0"></pre>
+          </details>
         </div>
       </div>
 
@@ -1990,15 +2029,27 @@ async function loadLogs() {
 }
 $('refresh-logs-btn').addEventListener('click', loadLogs);
 
+// In-memory only (never persisted): maps token_id -> {token, label}, plus '__manual__'
+const mcpTokenSecrets = new Map();
+let mcpTokenList = [];
+let mcpSelectedTokenKey = '';
+
 async function loadTokens() {
   const [data] = await Promise.all([api('/api/tokens'), loadMcpConfig()]);
+  mcpTokenList = data.tokens || [];
+  // Prune revoked tokens from in-memory cache
+  const aliveIds = new Set(mcpTokenList.map(t => t.token_id));
+  for (const k of Array.from(mcpTokenSecrets.keys())) {
+    if (k !== '__manual__' && !aliveIds.has(k)) mcpTokenSecrets.delete(k);
+  }
+  renderMcpTokenSelector();
   const list = $('tokens-list');
   list.innerHTML = '';
-  if (!data.tokens.length) {
+  if (!mcpTokenList.length) {
     list.innerHTML = '<div style="color:var(--muted);font-size:13px;padding:6px 0">暂无独立设备令牌（客户端账密登录时会自动签发，也可在上方手动生成）。</div>';
     return;
   }
-  for (const t of data.tokens) {
+  for (const t of mcpTokenList) {
     const row = document.createElement('div');
     row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-top:1px solid var(--border);gap:10px;flex-wrap:wrap';
     row.innerHTML = `
@@ -2013,6 +2064,9 @@ async function loadTokens() {
     row.querySelector('[data-rot]').onclick = async () => {
       if (!confirm(`更换「${t.label}」的令牌？旧令牌将立即失效。`)) return;
       const res = await api(`/api/tokens/${encodeURIComponent(t.token_id)}/rotate`, {method: 'POST'});
+      mcpTokenSecrets.delete(t.token_id);
+      mcpTokenSecrets.set(res.token_id, {token: res.token, label: res.label});
+      if (mcpSelectedTokenKey === t.token_id) mcpSelectedTokenKey = res.token_id;
       showIssuedToken(res.token);
       toast('已更换新令牌，旧令牌已失效');
       await loadTokens();
@@ -2020,6 +2074,8 @@ async function loadTokens() {
     row.querySelector('[data-rev]').onclick = async () => {
       if (!confirm(`确定吊销「${t.label}」的令牌？该设备将无法继续同步。`)) return;
       await api(`/api/tokens/${encodeURIComponent(t.token_id)}`, {method: 'DELETE'});
+      mcpTokenSecrets.delete(t.token_id);
+      if (mcpSelectedTokenKey === t.token_id) mcpSelectedTokenKey = '';
       toast('令牌已吊销');
       await loadTokens();
     };
@@ -2047,20 +2103,172 @@ function renderMcpStatusPill(cfg) {
   pill.style.color = 'var(--primary)';
 }
 
-function renderMcpConnectionSnippet() {
+function activeMcpSecret() {
+  if (!mcpSelectedTokenKey) return null;
+  const entry = mcpTokenSecrets.get(mcpSelectedTokenKey);
+  if (!entry || !entry.token) return null;
+  return entry;
+}
+
+function buildMcpJsonText(tokenDisplay) {
   const url = `${location.origin}/mcp`;
-  $('mcp-endpoint-url').textContent = url;
-  $('mcp-config-snippet').textContent = JSON.stringify({
+  return JSON.stringify({
     mcpServers: {
       sameproject: {
         url,
         headers: {
-          Authorization: 'Bearer <粘贴上方生成的设备令牌>',
+          Authorization: `Bearer ${tokenDisplay}`,
         },
       },
     },
   }, null, 2);
 }
+
+function buildMcpPromptText(tokenDisplay) {
+  const url = `${location.origin}/mcp`;
+  const cfg = buildMcpJsonText(tokenDisplay);
+  return `请通过标准 MCP（Streamable HTTP）协议接入我的私有 SameProject 项目空间，以便读取、搜索项目文档或按授权协同修改：
+- MCP 端点地址：${url}
+- 鉴权请求头：Authorization: Bearer ${tokenDisplay}
+- 如需标准 JSON 配置，请参考：
+${cfg}
+
+接入成功后，请先调用 list_projects 查看当前已开放的项目和各自读写权限，再调用 read_handoff 了解当前项目进展后开始工作。`;
+}
+
+function renderMcpConnectionSnippet() {
+  const url = `${location.origin}/mcp`;
+  $('mcp-endpoint-url').textContent = url;
+  const active = activeMcpSecret();
+  const maskedToken = active ? '************************' : '<请先在步骤 01 选择或新建令牌>';
+  $('mcp-harness-prompt').textContent = buildMcpPromptText(maskedToken);
+  $('mcp-config-snippet').textContent = buildMcpJsonText(maskedToken);
+
+  const pill = $('mcp-token-ready-pill');
+  if (active) {
+    pill.textContent = `已确认「${active.label}」· 预览已 * 遮罩，复制含明文`;
+    pill.style.background = 'var(--primary-soft)';
+    pill.style.color = 'var(--primary)';
+  } else {
+    pill.textContent = '未确认明文令牌（复制前请先选择或新建）';
+    pill.style.background = '';
+    pill.style.color = 'var(--muted)';
+  }
+
+  const helper = $('mcp-token-helper');
+  const tip = $('mcp-token-helper-tip');
+  const rotBtn = $('mcp-rotate-selected-btn');
+  if (!mcpSelectedTokenKey || active) {
+    helper.classList.add('hidden');
+  } else if (mcpSelectedTokenKey === '__manual__') {
+    helper.classList.remove('hidden');
+    rotBtn.classList.add('hidden');
+    tip.textContent = '粘贴你之前保存的设备令牌明文并点「确认使用」，预览区仍保持 * 遮罩，复制时自动写入明文：';
+  } else {
+    const found = mcpTokenList.find(t => t.token_id === mcpSelectedTokenKey);
+    helper.classList.remove('hidden');
+    rotBtn.classList.remove('hidden');
+    tip.textContent = `服务端仅存「${found ? found.label : mcpSelectedTokenKey}」的加密哈希，无法反查旧明文。你可以粘贴原明文，或一键轮换为新明文：`;
+  }
+}
+
+function renderMcpTokenSelector() {
+  const sel = $('mcp-token-select');
+  sel.innerHTML = '';
+  const defOpt = document.createElement('option');
+  defOpt.value = '';
+  defOpt.textContent = '-- 请选择已有令牌（或在下方直接新建专用令牌）--';
+  sel.appendChild(defOpt);
+  for (const t of mcpTokenList) {
+    const opt = document.createElement('option');
+    opt.value = t.token_id;
+    const ready = mcpTokenSecrets.has(t.token_id) ? '（明文已就绪 ✓）' : '（需填入或轮换明文）';
+    opt.textContent = `${t.label} [${t.token_id}] ${ready}`;
+    sel.appendChild(opt);
+  }
+  const manOpt = document.createElement('option');
+  manOpt.value = '__manual__';
+  manOpt.textContent = mcpTokenSecrets.has('__manual__') ? '已手动输入的令牌（明文已就绪 ✓）' : '手动粘贴已有令牌明文...';
+  sel.appendChild(manOpt);
+
+  if (mcpSelectedTokenKey && Array.from(sel.options).some(o => o.value === mcpSelectedTokenKey)) {
+    sel.value = mcpSelectedTokenKey;
+  } else {
+    mcpSelectedTokenKey = '';
+    sel.value = '';
+  }
+  renderMcpConnectionSnippet();
+}
+
+async function copyMcpWithPlaintext(builder, btn, kindLabel) {
+  const active = activeMcpSecret();
+  if (!active) {
+    toast('请先在步骤 01 新建专用令牌，或选择已有令牌并确认明文后再复制');
+    ($('mcp-token-helper').classList.contains('hidden') ? $('mcp-new-token-label') : $('mcp-manual-token')).focus();
+    return;
+  }
+  await navigator.clipboard.writeText(builder(active.token));
+  if (btn) {
+    const old = btn.textContent;
+    btn.textContent = '已复制（含明文）✓';
+    setTimeout(() => { btn.textContent = old; }, 1800);
+  }
+  toast(`已复制${kindLabel}（已填入「${active.label}」明文令牌）`);
+}
+
+$('mcp-token-select').addEventListener('change', () => {
+  mcpSelectedTokenKey = $('mcp-token-select').value;
+  $('mcp-manual-token').value = '';
+  renderMcpConnectionSnippet();
+});
+
+$('mcp-apply-manual-btn').addEventListener('click', () => {
+  const val = $('mcp-manual-token').value.trim();
+  if (val.length < 16) {
+    toast('请粘贴完整的令牌明文');
+    $('mcp-manual-token').focus();
+    return;
+  }
+  const key = mcpSelectedTokenKey || '__manual__';
+  const found = mcpTokenList.find(t => t.token_id === key);
+  const label = found ? found.label : '手动令牌';
+  mcpSelectedTokenKey = key;
+  mcpTokenSecrets.set(key, {token: val, label});
+  $('mcp-manual-token').value = '';
+  renderMcpTokenSelector();
+  toast(`已载入「${label}」明文（预览已 * 遮罩，可直接复制）`);
+});
+
+$('mcp-rotate-selected-btn').addEventListener('click', async () => {
+  const tid = mcpSelectedTokenKey;
+  const found = mcpTokenList.find(t => t.token_id === tid);
+  if (!found) return;
+  if (!confirm(`确认轮换「${found.label}」的令牌并载入新明文？旧令牌将立即失效。`)) return;
+  try {
+    const res = await api(`/api/tokens/${encodeURIComponent(tid)}/rotate`, {method: 'POST'});
+    mcpTokenSecrets.delete(tid);
+    mcpTokenSecrets.set(res.token_id, {token: res.token, label: res.label});
+    mcpSelectedTokenKey = res.token_id;
+    toast(`已为「${res.label}」生成新令牌并就绪，预览已 * 遮罩`);
+    await loadTokens();
+  } catch (err) {
+    toast('轮换失败：' + err.message);
+  }
+});
+
+$('mcp-create-token-btn').addEventListener('click', async () => {
+  const label = $('mcp-new-token-label').value.trim() || 'MCP 远程接入';
+  try {
+    const res = await api('/api/tokens', {method: 'POST', json: {label}});
+    $('mcp-new-token-label').value = '';
+    mcpTokenSecrets.set(res.token_id, {token: res.token, label: res.label});
+    mcpSelectedTokenKey = res.token_id;
+    toast(`已新建「${res.label}」并载入，预览已 * 遮罩，可直接复制`);
+    await loadTokens();
+  } catch (err) {
+    toast('新建令牌失败：' + err.message);
+  }
+});
 
 async function loadMcpConfig() {
   renderMcpConnectionSnippet();
@@ -2119,18 +2327,18 @@ $('save-mcp-btn').addEventListener('click', async () => {
     msg.textContent = err.message;
   }
 });
+$('copy-mcp-prompt-btn').addEventListener('click', () => copyMcpWithPlaintext(buildMcpPromptText, $('copy-mcp-prompt-btn'), '接入文案'));
 $('copy-mcp-url-btn').addEventListener('click', async () => {
   await navigator.clipboard.writeText($('mcp-endpoint-url').textContent);
   toast('已复制 MCP 端点地址');
 });
-$('copy-mcp-cfg-btn').addEventListener('click', async () => {
-  await navigator.clipboard.writeText($('mcp-config-snippet').textContent);
-  toast('已复制 MCP JSON 配置');
-});
+$('copy-mcp-cfg-btn').addEventListener('click', () => copyMcpWithPlaintext(buildMcpJsonText, $('copy-mcp-cfg-btn'), 'JSON 配置'));
 $('create-token-btn').addEventListener('click', async () => {
   const label = $('new-token-label').value.trim() || '未命名设备';
   const res = await api('/api/tokens', {method: 'POST', json: {label}});
   $('new-token-label').value = '';
+  mcpTokenSecrets.set(res.token_id, {token: res.token, label: res.label});
+  if (!mcpSelectedTokenKey) mcpSelectedTokenKey = res.token_id;
   showIssuedToken(res.token);
   toast('新令牌已生成');
   await loadTokens();

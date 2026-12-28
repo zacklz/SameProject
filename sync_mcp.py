@@ -1,7 +1,7 @@
 """Built-in MCP (Model Context Protocol — Streamable HTTP) endpoint for SameProject.
 
-Provides remote AI agents (Gemini Task Mode, Claude, Codex, Cursor, Antigravity)
-with controlled read/write access to synced projects over POST /mcp.
+Provides MCP-compatible AI tools and remote agents with controlled read/write
+access to synced projects over POST /mcp.
 
 Security invariants:
 - Every request requires Bearer token auth (master token or revocable device token).

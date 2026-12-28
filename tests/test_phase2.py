@@ -596,6 +596,11 @@ class Phase2IntegrationTest(unittest.TestCase):
         self.assertIn("mcp-card", html)
         self.assertIn("save-mcp-btn", html)
         self.assertIn("mcp-write", html)
+        self.assertIn("mcp-token-select", html)
+        self.assertIn("mcp-create-token-btn", html)
+        self.assertIn("mcp-harness-prompt", html)
+        self.assertIn("copy-mcp-prompt-btn", html)
+        self.assertNotIn("Gemini 任务模式", html)
 
         self.assertEqual(tc.put("/api/projects/work-proj/file", json={"path": "HANDOFF.md", "content": "# Work\n- Initial\n"}, headers=hdr).status_code, 201)
         self.assertEqual(tc.put("/api/projects/work-proj/file", json={"path": "docs/plan.md", "content": "line1\nline2 keyword\nline3\nline4\n"}, headers=hdr).status_code, 201)
