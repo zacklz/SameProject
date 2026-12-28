@@ -734,6 +734,66 @@ class Phase2IntegrationTest(unittest.TestCase):
         self.assertEqual(upd3.status_code, 200)
         self.assertEqual(rpc("tools/list").status_code, 403)
 
+    def test_workbuddy_memory_whitelist_syncs_and_is_accessible_via_mcp(self):
+        ws_a = self.root / "wb-ws-a"
+        ws_b = self.root / "wb-ws-b"
+        (ws_a / ".workbuddy" / "memory" / "archive").mkdir(parents=True)
+        (ws_a / ".workbuddy" / "tmp").mkdir(parents=True)
+        (ws_a / ".workbuddy" / "data").mkdir(parents=True)
+        (ws_a / ".claude").mkdir(parents=True)
+        (ws_a / "AGENTS.md").write_text("# Rules\n", encoding="utf-8")
+        (ws_a / ".workbuddy" / "memory" / "MEMORY.md").write_text("# Memory\n- Key fact\n", encoding="utf-8")
+        (ws_a / ".workbuddy" / "memory" / "USER_MEMORY.md").write_text("# User\n", encoding="utf-8")
+        (ws_a / ".workbuddy" / "memory" / "archive" / "2026-09-14.md").write_text("# Old\n", encoding="utf-8")
+        (ws_a / ".workbuddy" / "memory" / ".DS_Store").write_bytes(b"junk")
+        (ws_a / ".workbuddy" / "tmp" / "scratch.txt").write_text("temp", encoding="utf-8")
+        (ws_a / ".workbuddy" / "data" / "cache.json").write_text("{}", encoding="utf-8")
+        (ws_a / ".workbuddy" / "compare.py").write_text("print(1)\n", encoding="utf-8")
+        (ws_a / ".claude" / "settings.json").write_text("{}", encoding="utf-8")
+
+        st_a = self.root / "wb-st-a"
+        st_b = self.root / "wb-st-b"
+        with patch.dict(os.environ, {"SAMEPROJECT_TOKEN": self.master_token}):
+            reg_args = self.args("wb-proj", st_a, ws_a)
+            register(reg_args)
+            SyncClient(reg_args).sync()
+            join(self.args("wb-proj", st_b, ws_b))
+
+        # Whitelisted .workbuddy/memory/** synced cleanly; tmp, data, root scripts, .DS_Store, .claude excluded
+        self.assertEqual((ws_b / ".workbuddy" / "memory" / "MEMORY.md").read_text(encoding="utf-8"), "# Memory\n- Key fact\n")
+        self.assertTrue((ws_b / ".workbuddy" / "memory" / "USER_MEMORY.md").is_file())
+        self.assertTrue((ws_b / ".workbuddy" / "memory" / "archive" / "2026-09-14.md").is_file())
+        self.assertFalse((ws_b / ".workbuddy" / "memory" / ".DS_Store").exists())
+        self.assertFalse((ws_b / ".workbuddy" / "tmp").exists())
+        self.assertFalse((ws_b / ".workbuddy" / "data").exists())
+        self.assertFalse((ws_b / ".workbuddy" / "compare.py").exists())
+        self.assertFalse((ws_b / ".claude").exists())
+
+        # MCP can list, read, and write .workbuddy/memory/** while still blocking .workbuddy/tmp/**
+        tc = self.app.test_client()
+        mcp_hdr = {"Authorization": f"Bearer {self.master_token}"}
+        r_list = tc.post("/mcp", json={
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "list_files", "arguments": {"project": "wb-proj", "prefix": ".workbuddy"}},
+        }, headers=mcp_hdr)
+        listed = [f["path"] for f in json.loads(r_list.get_json()["result"]["content"][0]["text"])["files"]]
+        self.assertEqual(listed, [
+            ".workbuddy/memory/MEMORY.md",
+            ".workbuddy/memory/USER_MEMORY.md",
+            ".workbuddy/memory/archive/2026-09-14.md",
+        ])
+        r_read = tc.post("/mcp", json={
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": "read_file", "arguments": {"project": "wb-proj", "path": ".workbuddy/memory/MEMORY.md"}},
+        }, headers=mcp_hdr)
+        self.assertFalse(r_read.get_json()["result"]["isError"])
+        self.assertIn("Key fact", r_read.get_json()["result"]["content"][0]["text"])
+        r_bad = tc.post("/mcp", json={
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "write_file", "arguments": {"project": "wb-proj", "path": ".workbuddy/tmp/x.md", "content": "no"}},
+        }, headers=mcp_hdr)
+        self.assertTrue(r_bad.get_json()["result"]["isError"])
+
 
 if __name__ == "__main__":
     unittest.main()

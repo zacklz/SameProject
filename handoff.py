@@ -27,8 +27,29 @@ PRIVATE_NAMES = {
     "credentials.json", "token.json", "tokens.json", "id_rsa", "id_ed25519",
 }
 PRIVATE_DIRS = {".codex", ".claude", ".cursor", ".gemini", ".grok", ".workbuddy", ".zcode", ".cc-connect"}
+ALLOWED_TOOL_MEMORY_PREFIXES = ((".workbuddy", "memory"),)
 DATABASE_SIDECARS = tuple(f"{suffix}-{extension}" for suffix in (".db", ".sqlite", ".sqlite3")
                            for extension in ("wal", "shm", "journal"))
+
+
+def is_allowed_tool_memory_path(parts):
+    """Allow syncing whitelisted tool memory subtrees (e.g. .workbuddy/memory/**) without exposing tmp/data/config."""
+    lower = tuple(normalize("NFC", part).casefold() for part in parts)
+    for prefix in ALLOWED_TOOL_MEMORY_PREFIXES:
+        if len(lower) > len(prefix) and lower[:len(prefix)] == prefix:
+            return not any(part.startswith(".") for part in lower[len(prefix):])
+    return False
+
+
+def is_allowed_tool_memory_dir(parts):
+    """True for traversal containers ('.workbuddy') and whitelisted memory directories ('.workbuddy/memory/**')."""
+    lower = tuple(normalize("NFC", part).casefold() for part in parts)
+    for prefix in ALLOWED_TOOL_MEMORY_PREFIXES:
+        if lower and lower == prefix[:len(lower)]:
+            return True
+        if len(lower) >= len(prefix) and lower[:len(prefix)] == prefix:
+            return not any(part.startswith(".") for part in lower[len(prefix):])
+    return False
 
 
 def slug(value):
@@ -82,8 +103,10 @@ def check_workspace_paths(paths, *, portable=False, allow_env=None):
     for relative in paths:
         parts = relative_path(relative.as_posix(), portable=portable, allow_env=allow_env).parts
         lower = tuple(normalize("NFC", part).casefold() for part in parts)
+        in_private_dir = any(part in PRIVATE_DIRS for part in lower) and not is_allowed_tool_memory_path(parts)
         if (
-            any(part in PRIVATE_NAMES or part in PRIVATE_DIRS for part in lower)
+            any(part in PRIVATE_NAMES for part in lower)
+            or in_private_dir
             or lower[-1].endswith(DATABASE_SIDECARS)
             or any(part.startswith(".sameproject") for part in lower)
         ):

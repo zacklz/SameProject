@@ -6,7 +6,7 @@ from fnmatch import fnmatch
 from getpass import getpass
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import socket
 import stat
@@ -17,8 +17,8 @@ import unicodedata
 from uuid import uuid4
 
 from handoff import (
-    canonical_manifest, check_version, check_workspace_paths, file_digest, id_string, is_env_filename, relative_path,
-    slug, update_manifest, validate_manifest,
+    canonical_manifest, check_version, check_workspace_paths, file_digest, id_string, is_allowed_tool_memory_dir,
+    is_allowed_tool_memory_path, is_env_filename, relative_path, slug, update_manifest, validate_manifest,
 )
 from sync_harness import refresh_harness_state_if_installed
 from sync_merge import checksum, merge_trees, record_sync_conflicts
@@ -177,9 +177,10 @@ def normalize_dir_spec(value, *, allow_env=False):
         return "."
     cleaned = cleaned.rstrip("/")
     rel = relative_path(cleaned, portable=True, allow_env=allow_env)
-    check_workspace_paths([rel], portable=True, allow_env=allow_env)
-    if any(part.casefold() in {".agents", ".obsidian"} or part.startswith(".") for part in rel.parts):
-        raise ValueError(f"Excluded from continuous sync directory tracking: {value}")
+    if not is_allowed_tool_memory_dir(rel.parts):
+        check_workspace_paths([rel], portable=True, allow_env=allow_env)
+        if any(part.casefold() in {".agents", ".obsidian"} or part.startswith(".") for part in rel.parts):
+            raise ValueError(f"Excluded from continuous sync directory tracking: {value}")
     return rel.as_posix()
 
 
@@ -498,7 +499,11 @@ class SyncClient:
         if self.mode != "dirs":
             return False
         parts = relative.parts
-        if any(part.startswith(".") or part.casefold() in IGNORED_DIRS for part in parts[:-1]):
+        allowed_memory = is_allowed_tool_memory_path(parts)
+        if allowed_memory:
+            if any(part.casefold() in IGNORED_DIRS for part in parts[:-1]):
+                return False
+        elif any(part.startswith(".") or part.casefold() in IGNORED_DIRS for part in parts[:-1]):
             return False
         leaf = parts[-1]
         if leaf.startswith(".") and not (self.include_env and is_env_filename(leaf)):
@@ -539,7 +544,7 @@ class SyncClient:
                 current_path = Path(current_root)
                 kept_dirs = []
                 for name in sorted(dirnames):
-                    if name.startswith(".") or name.casefold() in IGNORED_DIRS:
+                    if name.casefold() in IGNORED_DIRS:
                         continue
                     candidate = current_path / name
                     try:
@@ -549,6 +554,11 @@ class SyncClient:
                     if sub_info is None or not stat.S_ISDIR(sub_info.st_mode):
                         continue
                     rel_posix = candidate.relative_to(self.workspace).as_posix()
+                    cand_parts = PurePosixPath(rel_posix).parts
+                    if name.startswith(".") and not is_allowed_tool_memory_dir(cand_parts):
+                        continue
+                    if cand_parts and cand_parts[0].casefold() == ".workbuddy" and not is_allowed_tool_memory_dir(cand_parts):
+                        continue
                     try:
                         rel_dir = self._rel(rel_posix)
                     except ValueError:
