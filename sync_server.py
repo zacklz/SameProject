@@ -10,14 +10,17 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 import time
 
-from flask import Flask, Response, abort, make_response, request, send_file
+from flask import Flask, Response, abort, g, make_response, request, send_file
 from waitress import serve
 
 from handoff import (
     check_version, env_sync_enabled, file_digest, id_string, latest_version, project_directory, relative_path, slug,
     validate_manifest,
 )
-from sync_index import SyncIndex, check_sha256
+from sync_index import MCP_DEVICE_ID, SyncIndex, check_sha256, mcp_device_id_for_token
+from sync_mcp import (
+    DEFAULT_PROTOCOL_VERSION, handle_rpc_message, mcp_cors_headers,
+)
 from sync_transport import (
     MAX_BLOB_BYTES, MAX_BYTES, MAX_FILES, MAX_MANIFEST_BYTES, access_token, copy_limited, pack_bundle, verify_bundle,
 )
@@ -28,11 +31,21 @@ LOGIN_WINDOW_SECONDS = 300
 MAX_LOGIN_FAILURES = 10
 
 
-def create_app(data, token=None, *, web_user=None, web_password=None, storage=None, mirror=None, allow_env=None):
+def create_app(data, token=None, *, web_user=None, web_password=None, storage=None, mirror=None,
+               allow_env=None, mcp_enabled=None, mcp_readonly=None):
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = MAX_BLOB_BYTES
     data = Path(data)
     allow_env_flag = env_sync_enabled(allow_env)
+    mcp_default_enabled = (
+        bool(mcp_enabled) if mcp_enabled is not None
+        else os.environ.get("SAMEPROJECT_MCP_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
+    )
+    mcp_default_readonly = (
+        bool(mcp_readonly) if mcp_readonly is not None
+        else os.environ.get("SAMEPROJECT_MCP_READONLY", "").strip().lower() in {"1", "true", "yes", "on"}
+    )
+    mcp_default_access = "read" if mcp_default_readonly else "write"
     raw_storage = storage if storage is not None else os.environ.get("SAMEPROJECT_STORAGE", "").strip()
     raw_mirror = mirror if mirror is not None else os.environ.get("SAMEPROJECT_MIRROR", "").strip()
     storage_path = Path(raw_storage) if raw_storage else None
@@ -81,13 +94,24 @@ def create_app(data, token=None, *, web_user=None, web_password=None, storage=No
         raw = request.cookies.get("sp_session", "")
         return index.verify_session(raw) if raw else None
 
-    def valid_bearer():
+    def resolve_bearer():
         header = request.headers.get("Authorization", "")
         if not header.startswith("Bearer "):
-            return False
+            return None
         if master_auth and hmac.compare_digest(header.encode(), master_auth):
-            return True
-        return index.verify_device_token(header[7:]) is not None
+            return {"kind": "master", "device_id": MCP_DEVICE_ID, "label": "MCP 远程代理"}
+        tok = index.verify_device_token(header[7:])
+        if tok is None:
+            return None
+        return {
+            "kind": "device_token",
+            "token_id": tok["token_id"],
+            "device_id": mcp_device_id_for_token(tok["token_id"]),
+            "label": f"MCP · {tok['label']}",
+        }
+
+    def current_mcp_config():
+        return index.get_mcp_config(default_enabled=mcp_default_enabled, default_access=mcp_default_access)
 
     @app.before_request
     def check_auth():
@@ -97,8 +121,15 @@ def create_app(data, token=None, *, web_user=None, web_password=None, storage=No
         }
         if request.path in public:
             return None
-        if valid_bearer():
+        if request.path == "/mcp" and request.method == "OPTIONS":
+            return Response("", status=204, headers=mcp_cors_headers())
+        actor = resolve_bearer()
+        if actor is not None:
+            g.bearer_actor = actor
             return None
+        if request.path == "/mcp":
+            headers = {**mcp_cors_headers(), "WWW-Authenticate": 'Bearer realm="SameProject MCP"'}
+            return {"error": "Unauthorized"}, 401, headers
         if request.path.startswith("/api/"):
             user = current_session_user()
             if user is not None:
@@ -422,6 +453,91 @@ def create_app(data, token=None, *, web_user=None, web_password=None, storage=No
         if not index.revoke_device_token(token_id):
             abort(404)
         return {"revoked": token_id}
+
+    @app.get("/api/mcp/config")
+    def api_get_mcp_config():
+        return current_mcp_config()
+
+    @app.put("/api/mcp/config")
+    def api_set_mcp_config():
+        payload = request.get_json(silent=True)
+        try:
+            return index.set_mcp_config(payload)
+        except ValueError as error:
+            return {"error": str(error)}, 400
+
+    # --- MCP Streamable HTTP Endpoint (/mcp) ---
+    @app.route("/mcp", methods=["POST", "GET", "DELETE", "OPTIONS"])
+    def mcp_endpoint():
+        cors = mcp_cors_headers()
+        if request.method == "OPTIONS":
+            return Response("", status=204, headers=cors)
+        if request.method == "GET":
+            return Response(
+                json.dumps({"error": "Use POST /mcp for JSON-RPC requests; standalone SSE is not enabled."}),
+                status=405,
+                mimetype="application/json",
+                headers={**cors, "Allow": "POST, DELETE, OPTIONS"},
+            )
+        if request.method == "DELETE":
+            return Response("", status=204, headers=cors)
+
+        config = current_mcp_config()
+        raw_body = request.get_data(cache=False)
+        try:
+            payload = json.loads(raw_body.decode("utf-8")) if raw_body else None
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error: invalid JSON."}}
+            return Response(json.dumps(err), status=400, mimetype="application/json", headers=cors)
+
+        if not config.get("enabled", True):
+            req_id = payload.get("id") if isinstance(payload, dict) else None
+            err = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32000, "message": "MCP endpoint is disabled in SameProject Web Console."},
+            }
+            return Response(json.dumps(err, ensure_ascii=False), status=403, mimetype="application/json", headers=cors)
+
+        actor = getattr(g, "bearer_actor", None)
+        session_id = request.headers.get("Mcp-Session-Id") or None
+
+        if isinstance(payload, list):
+            if not payload:
+                err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request: empty batch."}}
+                return Response(json.dumps(err), status=400, mimetype="application/json", headers=cors)
+            responses = []
+            for item in payload:
+                resp_obj, session_id = handle_rpc_message(
+                    item, index=index, config=config, actor=actor, session_id=session_id,
+                )
+                if resp_obj is not None:
+                    responses.append(resp_obj)
+            headers = dict(cors)
+            if session_id:
+                headers["Mcp-Session-Id"] = session_id
+            headers["Mcp-Protocol-Version"] = DEFAULT_PROTOCOL_VERSION
+            if not responses:
+                return Response("", status=202, headers=headers)
+            return Response(
+                json.dumps(responses, ensure_ascii=False), status=200, mimetype="application/json", headers=headers,
+            )
+
+        resp_obj, session_id = handle_rpc_message(
+            payload, index=index, config=config, actor=actor, session_id=session_id,
+        )
+        headers = dict(cors)
+        if session_id:
+            headers["Mcp-Session-Id"] = session_id
+        if isinstance(resp_obj, dict) and isinstance(resp_obj.get("result"), dict) and "protocolVersion" in resp_obj["result"]:
+            headers["Mcp-Protocol-Version"] = resp_obj["result"]["protocolVersion"]
+        else:
+            headers["Mcp-Protocol-Version"] = request.headers.get("Mcp-Protocol-Version") or DEFAULT_PROTOCOL_VERSION
+        if resp_obj is None:
+            return Response("", status=202, headers=headers)
+        return Response(
+            json.dumps(resp_obj, ensure_ascii=False), status=200, mimetype="application/json", headers=headers,
+        )
 
     # --- Sync Protocol v2 & v1 Endpoints ---
     def receive(incoming, project, version=None, *, format=1):

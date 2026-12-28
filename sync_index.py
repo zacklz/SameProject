@@ -29,6 +29,9 @@ from workspace_fs import entry_stat, sync_directory
 HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
 MAX_PROJECT_BYTES = int(os.environ.get("SAMEPROJECT_MAX_PROJECT_BYTES", str(20 * 1024 * 1024 * 1024)))
 WEB_DEVICE_ID = "00000000000000000000000000000001"
+MCP_DEVICE_ID = "00000000000000000000000000000002"
+MCP_VALID_DEFAULTS = {"read", "write"}
+MCP_VALID_PROJECT_RULES = {"read", "write", "deny"}
 FICLONE = 0x40049409  # Linux Btrfs/XFS copy-on-write reflink ioctl
 
 SCHEMA = """
@@ -87,7 +90,16 @@ CREATE TABLE IF NOT EXISTS project_meta (
     description TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 """
+
+
+def mcp_device_id_for_token(token_id):
+    return hashlib.sha256(f"mcp-token:{token_id}".encode("utf-8")).hexdigest()[:32]
 
 
 def hash_password(password):
@@ -561,7 +573,8 @@ class SyncIndex:
         }, 201
 
     def commit_web_change(self, project, *, put_files=None, delete_paths=None, rename_pair=None,
-                          restore_version=None, restore_file=None, action="web-edit"):
+                          restore_version=None, restore_file=None, action="web-edit",
+                          device_id=WEB_DEVICE_ID):
         """Apply a file edit, upload, rename, delete, or snapshot restore as a new v2 commit."""
         head = self.head(project)
         base_version = head["version"] if head else None
@@ -610,7 +623,7 @@ class SyncIndex:
         if file_map:
             check_workspace_paths([PurePosixPath(p) for p in file_map], portable=True, allow_env=self.allow_env)
         entries = [(PurePosixPath(p), None, h) for p, h in sorted(file_map.items())]
-        manifest = update_manifest(project, WEB_DEVICE_ID, base_version, uuid4().hex, entries)
+        manifest = update_manifest(project, device_id, base_version, uuid4().hex, entries)
         validate_manifest(manifest, project, manifest["version"], format=2, allow_env=self.allow_env)
         return self.publish_blobs(manifest, action=action)
 
@@ -618,7 +631,7 @@ class SyncIndex:
         with closing(self.connect()) as db:
             rows = db.execute("SELECT device_id, label FROM device_labels").fetchall()
             token_rows = db.execute("SELECT device_id, label FROM device_tokens WHERE device_id IS NOT NULL").fetchall()
-        labels = {WEB_DEVICE_ID: "Web 控制台"}
+        labels = {WEB_DEVICE_ID: "Web 控制台", MCP_DEVICE_ID: "MCP 远程代理"}
         for row in token_rows:
             labels[row["device_id"]] = row["label"]
         for row in rows:
@@ -835,3 +848,74 @@ class SyncIndex:
             "token_id": new_id, "replaced_token_id": token_id, "token": raw,
             "label": row["label"], "device_id": row["device_id"], "created_at": created,
         }
+
+    # --- App Settings & Dynamic MCP Permission Config ---
+    def get_setting(self, key):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT value, updated_at FROM app_settings WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            return None, None
+        return json.loads(row["value"]), row["updated_at"]
+
+    def set_setting(self, key, value):
+        updated = now_utc().isoformat()
+        with closing(self.connect()) as db, db:
+            db.execute(
+                "INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (key, json.dumps(value, ensure_ascii=False), updated),
+            )
+        return updated
+
+    def get_mcp_config(self, *, default_enabled=True, default_access="write"):
+        stored, updated_at = self.get_setting("mcp_config")
+        fallback_access = default_access if default_access in MCP_VALID_DEFAULTS else "write"
+        if not isinstance(stored, dict):
+            return {
+                "enabled": bool(default_enabled),
+                "default_access": fallback_access,
+                "project_rules": {},
+                "updated_at": None,
+            }
+        enabled = bool(stored.get("enabled", default_enabled))
+        access = stored.get("default_access", fallback_access)
+        if access not in MCP_VALID_DEFAULTS:
+            access = fallback_access
+        raw_rules = stored.get("project_rules")
+        rules = {}
+        if isinstance(raw_rules, dict):
+            for proj, rule in raw_rules.items():
+                if rule in MCP_VALID_PROJECT_RULES:
+                    try:
+                        rules[slug(proj)] = rule
+                    except ValueError:
+                        continue
+        return {
+            "enabled": enabled,
+            "default_access": access,
+            "project_rules": rules,
+            "updated_at": updated_at,
+        }
+
+    def set_mcp_config(self, payload):
+        if not isinstance(payload, dict):
+            raise ValueError("MCP config payload must be a JSON object.")
+        current = self.get_mcp_config()
+        enabled = bool(payload["enabled"]) if "enabled" in payload else current["enabled"]
+        access = payload.get("default_access", current["default_access"])
+        if access not in MCP_VALID_DEFAULTS:
+            raise ValueError("default_access must be 'read' or 'write'.")
+        raw_rules = payload.get("project_rules", current["project_rules"])
+        if not isinstance(raw_rules, dict):
+            raise ValueError("project_rules must be an object mapping project_id to read/write/deny/inherit.")
+        rules = {}
+        for proj, rule in raw_rules.items():
+            clean_proj = slug(str(proj))
+            if rule in ("", None, "inherit"):
+                continue
+            if rule not in MCP_VALID_PROJECT_RULES:
+                raise ValueError(f"Invalid permission '{rule}' for project '{clean_proj}'. Use read, write, deny, or inherit.")
+            rules[clean_proj] = rule
+        saved = {"enabled": enabled, "default_access": access, "project_rules": rules}
+        updated_at = self.set_setting("mcp_config", saved)
+        return {**saved, "updated_at": updated_at}

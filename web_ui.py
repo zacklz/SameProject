@@ -685,6 +685,55 @@ WEB_HTML = r"""<!DOCTYPE html>
         <div id="tokens-list"></div>
       </div>
 
+      <div class="row-card" id="mcp-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+          <h3 style="margin:0;font-size:16px">MCP 远程接入（Gemini 任务模式 / Claude / Codex / Cursor）</h3>
+          <span id="mcp-status-pill" class="badge">加载中...</span>
+        </div>
+        <p style="margin:0 0 12px;color:var(--muted);font-size:13px">通过标准 MCP Streamable HTTP 协议把同步项目安全暴露给云端或本地 AI Agent，每次 MCP 写入均自动生成不可变快照，随时可一键回滚。</p>
+        <div class="banner" style="margin-bottom:14px">
+          <span>安全硬防护：<code>.env</code>、<code>*.env</code> 与 <code>secrets/</code> 目录<strong>永久禁止</strong>被 MCP 读取、搜索或修改（不受本地 <code>.env</code> 同步开关影响）。</span>
+        </div>
+
+        <div class="prompt-card" style="margin-bottom:14px">
+          <div style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+            <label style="display:inline-flex;align-items:center;gap:7px;font-size:13.5px;font-weight:600;cursor:pointer">
+              <input id="mcp-enabled" type="checkbox" style="width:auto;margin:0">
+              启用 <code>/mcp</code> 远程端点
+            </label>
+            <div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span style="font-size:13px;color:var(--muted)">全局默认权限：</span>
+              <select id="mcp-default-access" style="width:auto;min-width:210px">
+                <option value="write">可读写（查看 / 搜索 / 写入与追加交接）</option>
+                <option value="read">仅只读（仅查看 / 搜索，隐藏写入工具）</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="font-size:12.5px;color:var(--muted);margin-bottom:8px;font-weight:600">按项目单独覆盖权限（修改后立即生效，无需重启服务）：</div>
+          <div id="mcp-project-rules" style="display:flex;flex-direction:column;gap:6px;margin-bottom:12px"></div>
+
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <button type="button" class="primary" id="save-mcp-btn">保存 MCP 权限</button>
+            <span id="mcp-save-msg" style="font-size:12.5px;color:var(--muted)"></span>
+          </div>
+        </div>
+
+        <div class="prompt-card">
+          <div class="grid-2" style="margin-bottom:8px">
+            <div style="font-size:13px"><strong>MCP 端点地址（Streamable HTTP）</strong></div>
+            <button type="button" class="sm primary" id="copy-mcp-url-btn">复制端点地址</button>
+          </div>
+          <div id="mcp-endpoint-url" class="token-box" style="margin:0 0 12px;color:#7dd3fc"></div>
+
+          <div class="grid-2" style="margin-bottom:8px">
+            <div style="font-size:13px"><strong>通用 MCP 客户端配置示例（Bearer 令牌请在上方「设备令牌管理」中新建专用令牌，如 <code>Gemini-MCP</code>）</strong></div>
+            <button type="button" class="sm" id="copy-mcp-cfg-btn">复制 JSON 配置</button>
+          </div>
+          <pre id="mcp-config-snippet" class="code-view" style="margin:0"></pre>
+        </div>
+      </div>
+
       <div class="row-card" id="password-card">
         <h3 style="margin:0 0 6px;font-size:16px">修改登录密码</h3>
         <p style="margin:0 0 14px;color:var(--muted);font-size:13px">修改后立即生效（持久化保存，重启容器不丢失），其他浏览器会话将自动退出。</p>
@@ -762,6 +811,7 @@ const ACTION_LABELS = {
   'web-delete': '安全删除',
   'web-restore': '网页快照恢复',
   'restore': '快照恢复',
+  'mcp-write': 'MCP 写入',
 };
 function fmtAction(a) { return ACTION_LABELS[a] || a; }
 
@@ -1941,7 +1991,7 @@ async function loadLogs() {
 $('refresh-logs-btn').addEventListener('click', loadLogs);
 
 async function loadTokens() {
-  const data = await api('/api/tokens');
+  const [data] = await Promise.all([api('/api/tokens'), loadMcpConfig()]);
   const list = $('tokens-list');
   list.innerHTML = '';
   if (!data.tokens.length) {
@@ -1981,6 +2031,102 @@ function showIssuedToken(tok) {
   $('issued-token-val').textContent = tok;
   $('issued-token-area').classList.remove('hidden');
 }
+
+function renderMcpStatusPill(cfg) {
+  const pill = $('mcp-status-pill');
+  if (!cfg.enabled) {
+    pill.textContent = '已停用';
+    pill.style.background = 'var(--danger-soft)';
+    pill.style.color = 'var(--danger)';
+    return;
+  }
+  const hasCustom = Object.keys(cfg.project_rules || {}).length > 0;
+  const label = cfg.default_access === 'write' ? '已启用 · 默认可读写' : '已启用 · 默认仅只读';
+  pill.textContent = hasCustom ? `${label}（含自定义规则）` : label;
+  pill.style.background = 'var(--primary-soft)';
+  pill.style.color = 'var(--primary)';
+}
+
+function renderMcpConnectionSnippet() {
+  const url = `${location.origin}/mcp`;
+  $('mcp-endpoint-url').textContent = url;
+  $('mcp-config-snippet').textContent = JSON.stringify({
+    mcpServers: {
+      sameproject: {
+        url,
+        headers: {
+          Authorization: 'Bearer <粘贴上方生成的设备令牌>',
+        },
+      },
+    },
+  }, null, 2);
+}
+
+async function loadMcpConfig() {
+  renderMcpConnectionSnippet();
+  const cfg = await api('/api/mcp/config');
+  $('mcp-enabled').checked = !!cfg.enabled;
+  $('mcp-default-access').value = cfg.default_access === 'read' ? 'read' : 'write';
+  renderMcpStatusPill(cfg);
+  const rules = cfg.project_rules || {};
+  const box = $('mcp-project-rules');
+  box.innerHTML = '';
+  if (!state.projects.length) {
+    box.innerHTML = '<div style="font-size:12.5px;color:var(--muted)">暂无已同步项目，创建或同步项目后可在此按项目细粒度配置权限。</div>';
+    return;
+  }
+  for (const p of state.projects) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:10px;padding:7px 10px;border:1px solid var(--border);border-radius:8px;background:var(--surface);flex-wrap:wrap';
+    const cur = rules[p.project_id] || 'inherit';
+    const grp = p.group_name ? `<span class="group-chip" style="margin-right:4px">${esc(p.group_name)}</span>` : '';
+    const title = p.display_name ? `${esc(p.display_name)} <span style="color:var(--muted);font-family:var(--mono);font-size:11.5px">(${esc(p.project_id)})</span>` : `<span style="font-family:var(--mono)">${esc(p.project_id)}</span>`;
+    row.innerHTML = `
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px">${grp}${title}</div>
+      <select class="mcp-rule-sel" data-project="${esc(p.project_id)}" style="width:auto;min-width:165px;padding:5px 9px;font-size:12.5px">
+        <option value="inherit">跟随全局默认</option>
+        <option value="write">可读写</option>
+        <option value="read">仅只读</option>
+        <option value="deny">禁止访问（隐藏）</option>
+      </select>`;
+    row.querySelector('select').value = cur;
+    box.appendChild(row);
+  }
+}
+
+$('save-mcp-btn').addEventListener('click', async () => {
+  const msg = $('mcp-save-msg');
+  msg.textContent = '';
+  const project_rules = {};
+  document.querySelectorAll('.mcp-rule-sel').forEach(sel => {
+    if (sel.value && sel.value !== 'inherit') project_rules[sel.dataset.project] = sel.value;
+  });
+  try {
+    const saved = await api('/api/mcp/config', {
+      method: 'PUT',
+      json: {
+        enabled: $('mcp-enabled').checked,
+        default_access: $('mcp-default-access').value,
+        project_rules,
+      },
+    });
+    renderMcpStatusPill(saved);
+    msg.style.color = 'var(--success)';
+    msg.textContent = `已保存（${fmtTime(saved.updated_at)}）`;
+    toast('MCP 权限已保存并立即生效');
+  } catch (err) {
+    msg.style.color = 'var(--danger)';
+    msg.textContent = err.message;
+  }
+});
+$('copy-mcp-url-btn').addEventListener('click', async () => {
+  await navigator.clipboard.writeText($('mcp-endpoint-url').textContent);
+  toast('已复制 MCP 端点地址');
+});
+$('copy-mcp-cfg-btn').addEventListener('click', async () => {
+  await navigator.clipboard.writeText($('mcp-config-snippet').textContent);
+  toast('已复制 MCP JSON 配置');
+});
 $('create-token-btn').addEventListener('click', async () => {
   const label = $('new-token-label').value.trim() || '未命名设备';
   const res = await api('/api/tokens', {method: 'POST', json: {label}});

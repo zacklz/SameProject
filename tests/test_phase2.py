@@ -575,6 +575,160 @@ class Phase2IntegrationTest(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_mcp_streamable_http_permissions_and_env_firewall(self):
+        import io
+        from sync_server import create_app
+
+        mcp_data = self.root / "mcp-server-data"
+        mcp_mirror = self.root / "mcp-mirror"
+        # Enable allow_env=True to prove MCP STILL hard-blocks .env and secrets/!
+        mcp_app = create_app(
+            mcp_data, self.master_token,
+            web_user=self.web_user, web_password=self.web_pass,
+            mirror=mcp_mirror, allow_env=True,
+        )
+        tc = mcp_app.test_client()
+        hdr = {"X-Requested-With": "sameproject-web"}
+
+        # Login Web UI, seed two projects (one containing .env, secrets/nas.env, binary, and docs)
+        self.assertEqual(tc.post("/api/auth/login", json={"username": self.web_user, "password": self.web_pass}).status_code, 200)
+        html = tc.get("/").get_data(as_text=True)
+        self.assertIn("mcp-card", html)
+        self.assertIn("save-mcp-btn", html)
+        self.assertIn("mcp-write", html)
+
+        self.assertEqual(tc.put("/api/projects/work-proj/file", json={"path": "HANDOFF.md", "content": "# Work\n- Initial\n"}, headers=hdr).status_code, 201)
+        self.assertEqual(tc.put("/api/projects/work-proj/file", json={"path": "docs/plan.md", "content": "line1\nline2 keyword\nline3\nline4\n"}, headers=hdr).status_code, 201)
+        self.assertEqual(tc.put("/api/projects/work-proj/file", json={"path": ".env", "content": "TOP_SECRET=alpha999\n"}, headers=hdr).status_code, 201)
+        self.assertEqual(tc.put("/api/projects/work-proj/file", json={"path": "secrets/nas.env", "content": "NAS_PASS=beta888\n"}, headers=hdr).status_code, 201)
+        self.assertEqual(tc.post("/api/projects/work-proj/upload", data={"file": (io.BytesIO(b"\x89PNG\r\n\x1a\n\x00\x01"), "assets/pic.png")}, headers=hdr).status_code, 201)
+        self.assertEqual(tc.put("/api/projects/private-ops/file", json={"path": "README.md", "content": "# Private Ops\n"}, headers=hdr).status_code, 201)
+
+        # Mint a dedicated device token for Gemini Task Mode
+        tok_resp = tc.post("/api/tokens", json={"label": "Gemini-MCP"}, headers=hdr)
+        self.assertEqual(tok_resp.status_code, 201)
+        mcp_hdr = {"Authorization": f"Bearer {tok_resp.get_json()['token']}"}
+
+        # Transport / auth checks
+        self.assertEqual(tc.options("/mcp").status_code, 204)
+        self.assertEqual(tc.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}).status_code, 401)
+        self.assertEqual(tc.get("/mcp", headers=mcp_hdr).status_code, 405)
+        self.assertEqual(tc.delete("/mcp", headers=mcp_hdr).status_code, 204)
+
+        def rpc(method, params=None, req_id=1):
+            body = {"jsonrpc": "2.0", "method": method}
+            if req_id is not None:
+                body["id"] = req_id
+            if params is not None:
+                body["params"] = params
+            return tc.post("/mcp", json=body, headers=mcp_hdr)
+
+        def call_tool(name, arguments=None):
+            r = rpc("tools/call", {"name": name, "arguments": arguments or {}}, req_id=10)
+            self.assertEqual(r.status_code, 200)
+            res = r.get_json()["result"]
+            text = res["content"][0]["text"]
+            return res["isError"], text
+
+        # Initialize + notification + ping
+        init_r = rpc("initialize", {"protocolVersion": "2025-03-26", "clientInfo": {"name": "gemini-task", "version": "1.0"}})
+        self.assertEqual(init_r.status_code, 200)
+        self.assertTrue(init_r.headers.get("Mcp-Session-Id"))
+        self.assertEqual(init_r.get_json()["result"]["protocolVersion"], "2025-03-26")
+        self.assertEqual(rpc("notifications/initialized", {}, req_id=None).status_code, 202)
+        self.assertEqual(rpc("ping", {}, req_id=2).get_json()["result"], {})
+
+        # Default config is enabled + write -> all 8 tools visible
+        tools = [t["name"] for t in rpc("tools/list").get_json()["result"]["tools"]]
+        self.assertIn("write_file", tools)
+        self.assertIn("append_handoff", tools)
+        self.assertEqual(len(tools), 8)
+
+        # Hard .env & secrets/ firewall verification
+        err, txt = call_tool("list_files", {"project": "work-proj"})
+        self.assertFalse(err)
+        listed = [f["path"] for f in json.loads(txt)["files"]]
+        self.assertIn("HANDOFF.md", listed)
+        self.assertIn("docs/plan.md", listed)
+        self.assertNotIn(".env", listed)
+        self.assertNotIn("secrets/nas.env", listed)
+
+        err, txt = call_tool("search_files", {"project": "work-proj", "query": "alpha999"})
+        self.assertFalse(err)
+        self.assertEqual(json.loads(txt)["match_count"], 0)
+        err, txt = call_tool("search_files", {"project": "work-proj", "query": "beta888"})
+        self.assertFalse(err)
+        self.assertEqual(json.loads(txt)["match_count"], 0)
+        err, txt = call_tool("search_files", {"project": "work-proj", "query": "keyword"})
+        self.assertFalse(err)
+        self.assertEqual(json.loads(txt)["match_count"], 1)
+
+        self.assertTrue(call_tool("read_file", {"project": "work-proj", "path": ".env"})[0])
+        self.assertTrue(call_tool("read_file", {"project": "work-proj", "path": "secrets/nas.env"})[0])
+        self.assertTrue(call_tool("read_file", {"project": "work-proj", "path": "assets/pic.png"})[0])
+        self.assertTrue(call_tool("write_file", {"project": "work-proj", "path": ".env", "content": "X=1\n"})[0])
+        self.assertTrue(call_tool("write_file", {"project": "work-proj", "path": "secrets/a.env", "content": "X=1\n"})[0])
+
+        # Paginated read
+        err, txt = call_tool("read_file", {"project": "work-proj", "path": "docs/plan.md", "offset_lines": 2, "max_lines": 2})
+        self.assertFalse(err)
+        rd = json.loads(txt)
+        self.assertEqual(rd["content"], "line2 keyword\nline3")
+        self.assertTrue(rd["has_more"])
+
+        # Write & append_handoff commit snapshots with MCP actor attribution + mirror sync
+        err, txt = call_tool("write_file", {"project": "work-proj", "path": "docs/gemini.md", "content": "# From Gemini\n"})
+        self.assertFalse(err)
+        self.assertEqual(json.loads(txt)["actor"], "MCP · Gemini-MCP")
+        self.assertEqual((mcp_mirror / "work-proj" / "docs" / "gemini.md").read_text(encoding="utf-8"), "# From Gemini\n")
+
+        err, txt = call_tool("append_handoff", {"project": "work-proj", "entry": "- Completed draft analysis."})
+        self.assertFalse(err)
+        err, txt = call_tool("read_handoff", {"project": "work-proj"})
+        self.assertFalse(err)
+        hd = json.loads(txt)
+        self.assertIn("Completed draft analysis.", hd["handoff_content"])
+        self.assertEqual(hd["recent_commits"][0]["action"], "mcp-write")
+        self.assertEqual(hd["recent_commits"][0]["device_label"], "MCP · Gemini-MCP")
+        # History summaries also scrub .env & secrets/
+        err, htxt = call_tool("project_history", {"project": "work-proj", "limit": 20})
+        self.assertFalse(err)
+        self.assertNotIn("secrets/nas.env", htxt)
+        self.assertNotIn('".env"', htxt)
+
+        # Dynamic permission switch: read-only default + deny private-ops
+        upd = tc.put("/api/mcp/config", json={
+            "enabled": True,
+            "default_access": "read",
+            "project_rules": {"private-ops": "deny"},
+        }, headers=hdr)
+        self.assertEqual(upd.status_code, 200)
+        ro_tools = [t["name"] for t in rpc("tools/list").get_json()["result"]["tools"]]
+        self.assertNotIn("write_file", ro_tools)
+        self.assertNotIn("append_handoff", ro_tools)
+        err, plist = call_tool("list_projects")
+        self.assertFalse(err)
+        projs = {p["project_id"]: p["permission"] for p in json.loads(plist)["projects"]}
+        self.assertEqual(projs, {"work-proj": "read"})
+        self.assertTrue(call_tool("read_file", {"project": "private-ops", "path": "README.md"})[0])
+        self.assertTrue(call_tool("write_file", {"project": "work-proj", "path": "docs/blocked.md", "content": "no"})[0])
+
+        # Per-project override: allow write on work-proj while global default stays read
+        upd2 = tc.put("/api/mcp/config", json={
+            "enabled": True,
+            "default_access": "read",
+            "project_rules": {"work-proj": "write", "private-ops": "read"},
+        }, headers=hdr)
+        self.assertEqual(upd2.status_code, 200)
+        self.assertIn("write_file", [t["name"] for t in rpc("tools/list").get_json()["result"]["tools"]])
+        self.assertFalse(call_tool("write_file", {"project": "work-proj", "path": "docs/allowed.md", "content": "ok"})[0])
+        self.assertTrue(call_tool("write_file", {"project": "private-ops", "path": "x.md", "content": "no"})[0])
+
+        # Master kill switch: enabled=False -> HTTP 403
+        upd3 = tc.put("/api/mcp/config", json={"enabled": False}, headers=hdr)
+        self.assertEqual(upd3.status_code, 200)
+        self.assertEqual(rpc("tools/list").status_code, 403)
+
 
 if __name__ == "__main__":
     unittest.main()
