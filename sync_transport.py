@@ -14,11 +14,14 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from zipfile import BadZipFile, ZIP_STORED, ZipFile
 
+from workspace_fs import entry_stat, open_regular_file
 from handoff import check_version, file_digest, id_string, load_snapshot, manifest_hash, slug, validate_manifest
 
 
 MAX_BYTES = 100 * 1024 * 1024
-MAX_BLOB_BYTES = int(os.environ.get("SAMEPROJECT_MAX_FILE_BYTES", str(1024 * 1024 * 1024)))
+LEGACY_BLOB_BYTES = 1024 ** 3
+MAX_BLOB_BYTES = int(os.environ.get("SAMEPROJECT_MAX_FILE_BYTES", str(2 * LEGACY_BLOB_BYTES)))
+UPLOAD_CHUNK = 8 * 1024 * 1024
 MAX_MANIFEST_BYTES = 1024 * 1024
 MAX_FILES = 4096
 CHUNK_BYTES = 1024 * 1024
@@ -177,10 +180,12 @@ def request_handoff(args, version, body=None, size=None):
 
 
 def request_url(server, allow_http, path, *, method="GET", body=None, size=None, content_type=None,
-                state_root=None, auth=True, timeout=None):
+                state_root=None, auth=True, timeout=None, range_start=0):
     origin = server_origin(server, allow_http)
     url = f"{origin}{path}"
     headers = {}
+    if range_start:
+        headers["Range"] = f"bytes={range_start}-"
     if auth:
         headers["Authorization"] = f"Bearer {access_token(origin, state_root)}"
     if body is not None:
@@ -192,12 +197,12 @@ def request_url(server, allow_http, path, *, method="GET", body=None, size=None,
     return build_opener(NoRedirect()).open(request, timeout=timeout)
 
 
-def request_project(args, api, endpoint, body=None, size=None, *, method=None, content_type=None):
+def request_project(args, api, endpoint, body=None, size=None, *, method=None, content_type=None, range_start=0):
     resolved_method = method or ("PUT" if body is not None else "GET")
     state_root = getattr(args, "state_root", None) or getattr(args, "state", None)
     return request_url(
         args.server, args.allow_http, f"/v{api}/projects/{slug(args.project)}/{endpoint}",
-        method=resolved_method, body=body, size=size, content_type=content_type, state_root=state_root,
+        method=resolved_method, body=body, size=size, content_type=content_type, state_root=state_root, range_start=range_start,
     )
 
 
@@ -278,19 +283,25 @@ class HeadAdvanced(Exception):
     pass
 
 
+class RangeRejected(RemoteUnavailable):
+    """The next sync must retry this download from byte zero."""
+
+
 class SyncRemote:
     def __init__(self, args):
         self.args = args
 
     @contextmanager
-    def request(self, endpoint, body=None, size=None, *, method=None, content_type=None, allow_404=False):
+    def request(self, endpoint, body=None, size=None, *, method=None, content_type=None, allow_404=False, range_start=0):
         try:
             with request_project(
-                self.args, 2, endpoint, body, size, method=method, content_type=content_type
+                self.args, 2, endpoint, body, size, method=method, content_type=content_type, range_start=range_start
             ) as response:
                 yield response
         except HTTPError as error:
             with error:
+                if range_start and error.code == 416:
+                    raise RangeRejected("Remote file cannot resume at this offset.") from error
                 if allow_404 and error.code in {404, 405}:
                     yield None
                     return
@@ -351,11 +362,53 @@ class SyncRemote:
             raise ValueError("The sync server returned an invalid blob check response.")
         return missing
 
+    def file_limit(self):
+        with self.request("limits", allow_404=True) as response:
+            if response is None:
+                return min(MAX_BLOB_BYTES, LEGACY_BLOB_BYTES)
+            limit = self.read_json(response).get("file_bytes")
+            if type(limit) is not int or limit <= 0:
+                raise ValueError("Invalid server file size limit.")
+            return min(limit, MAX_BLOB_BYTES)
+
+    def _upload_parts(self, digest, path, size):
+        endpoint = f"uploads/{digest}/{size}"
+        with self.request(endpoint, allow_404=True) as response:
+            if response is None:
+                return False
+            receipt = self.read_json(response)
+        offset = receipt.get("offset")
+        if type(offset) is not int or not 0 <= offset <= size:
+            raise ValueError("Invalid resume offset.")
+        block_size = receipt.get("chunk_bytes", UPLOAD_CHUNK)
+        if type(block_size) is not int or block_size <= 0:
+            raise ValueError("Invalid server chunk size.")
+        with open_regular_file(path) as stream:
+            stream.seek(offset)
+            while offset < size:
+                block = stream.read(min(UPLOAD_CHUNK, block_size, size - offset))
+                if not block:
+                    raise ValueError("Upload file changed.")
+                checksum = hashlib.sha256(block).hexdigest()
+                with self.request(f"{endpoint}?offset={offset}&checksum={checksum}", block, len(block),
+                                  method="PUT", content_type="application/octet-stream") as response:
+                    receipt = self.read_json(response)
+                offset += len(block)
+                if receipt.get("offset") != offset:
+                    if receipt.get("offset") == size and receipt.get("sha256") == digest:
+                        return True
+                    raise ValueError("The server did not confirm the chunk offset.")
+        if receipt.get("sha256") != digest:
+            raise ValueError("The server did not confirm the complete upload.")
+        return True
+
     def upload_blob(self, digest, path):
         size = path.stat().st_size
         if size > MAX_BLOB_BYTES:
             raise ValueError(f"File exceeds the {MAX_BLOB_BYTES // (1024 * 1024)} MiB single-file limit: {path.name}")
-        with path.open("rb") as body:
+        if size > UPLOAD_CHUNK and self._upload_parts(digest, path, size):
+            return
+        with open_regular_file(path) as body:
             with self.request(f"blobs/{digest}", body, size,
                               method="PUT", content_type="application/octet-stream") as response:
                 receipt = self.read_json(response)
@@ -363,17 +416,59 @@ class SyncRemote:
             raise ValueError("The sync server did not confirm the uploaded blob.")
 
     def download_blob(self, digest, target):
-        with self.request(f"blobs/{digest}", allow_404=True) as response:
+        if not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ValueError("Invalid file digest.")
+        # Persist verified progress outside SyncClient's per-attempt temporary directory.
+        cache = getattr(self.args, "content", target.parent)
+        partial = cache / f".download-{digest}.part"
+        info = entry_stat(partial)
+        if info and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
+            raise ValueError("Unsafe partial download.")
+        offset = info.st_size if info else 0
+        if offset > MAX_BLOB_BYTES:
+            raise ValueError("Partial download exceeds file limit.")
+        if info and file_digest(partial) == digest:
+            os.link(partial, target)
+            partial.unlink()
+            return True
+        try:
+            return self._receive_blob(digest, target, partial, info, offset)
+        except RangeRejected:
+            partial.unlink(missing_ok=True)
+            raise
+
+    def _receive_blob(self, digest, target, partial, info, offset):
+        with self.request(f"blobs/{digest}", allow_404=True, range_start=offset) as response:
             if response is None:
                 return False
             if response.headers.get_content_type() != "application/octet-stream":
                 raise ValueError("The sync server returned an invalid blob content type.")
-            with target.open("xb") as output:
-                copy_limited(response, output, limit=MAX_BLOB_BYTES)
+            if response.status == 206:
+                match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
+                if not match or int(match[1]) != offset or int(match[2]) + 1 != int(match[3]):
+                    raise ValueError("Invalid resumed download range.")
+            elif response.status == 200:
+                offset = 0  # Older server ignored Range; restart cleanly.
+            else:
+                raise ValueError("Unexpected download response.")
+            length = response.headers.get("Content-Length")
+            if length is not None and int(length) + offset > MAX_BLOB_BYTES:
+                raise ValueError("Download exceeds file limit.")
+            flags = os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+            flags |= os.O_APPEND if offset else os.O_TRUNC
+            if info is None:
+                flags |= os.O_CREAT | os.O_EXCL
+            with os.fdopen(os.open(partial, flags, 0o600), "ab" if offset else "wb") as output:
+                copied = copy_limited(response, output, limit=MAX_BLOB_BYTES - offset)
                 output.flush()
                 os.fsync(output.fileno())
-        if file_digest(target) != digest:
+            if length is not None and copied != int(length):
+                raise RemoteUnavailable("Download interrupted. The next sync will resume it.")
+        if file_digest(partial) != digest:
+            partial.unlink()
             raise ValueError(f"Downloaded blob failed SHA-256 verification: {digest}")
+        os.link(partial, target)
+        partial.unlink()
         return True
 
     @contextmanager

@@ -23,7 +23,7 @@ from handoff import (
 from sync_harness import refresh_harness_state_if_installed
 from sync_merge import checksum, merge_trees, record_sync_conflicts
 from sync_transport import (
-    MAX_BLOB_BYTES, MAX_BYTES, MAX_FILES, HeadAdvanced, RemoteUnavailable, SyncRemote, list_remote_projects,
+    LEGACY_BLOB_BYTES, MAX_BLOB_BYTES, MAX_BYTES, MAX_FILES, HeadAdvanced, RemoteUnavailable, SyncRemote, list_remote_projects,
     login_with_credentials, pack_bundle, server_origin,
 )
 from sync_workspace import (
@@ -362,7 +362,7 @@ def sync_health(state):
     oversized = state.get("oversized", {})
     partial = bool(oversized or state.get("deferred_pull"))
     status = "paused" if state.get("error") else ("partial" if partial else "ready")
-    return {"status": status, "oversized": oversized, "file_limit_bytes": MAX_BLOB_BYTES,
+    return {"status": status, "oversized": oversized, "file_limit_bytes": state.get("file_limit_bytes", MAX_BLOB_BYTES),
             "last_partial": state.get("last_partial"), "deferred_pull": state.get("deferred_pull", [])}
 
 
@@ -490,6 +490,7 @@ class SyncClient:
         private_directory(self.journals)
         self.state = {}
         self._oversized = {}
+        self._remote_limit = None
 
     def ignore_patterns(self):
         patterns = list(self.ignore)
@@ -790,7 +791,10 @@ class SyncClient:
             if target != self.workspace / relative or not stat.S_ISREG(info.st_mode):
                 raise ValueError(f"Workspace path is not a regular file: {relative}")
             key = relative.as_posix()
-            if info.st_size > MAX_BLOB_BYTES:
+            if LEGACY_BLOB_BYTES < info.st_size <= MAX_BLOB_BYTES and self._remote_limit is None:
+                self._remote_limit = self.remote.file_limit()
+                self.state["file_limit_bytes"] = self._remote_limit
+            if info.st_size > (self._remote_limit or MAX_BLOB_BYTES):
                 # Freeze the previous baseline: omission alone would publish a deletion.
                 self._oversized[key] = info.st_size
                 if key in self.state["observed"]:
@@ -1206,6 +1210,8 @@ class SyncClient:
         with workspace_lock(self.workspace, lock_dir=self.directory):
             self.state = read_json(self.directory / "state.json")
             self._oversized = {}
+            self._remote_limit = None
+            self.state.pop("file_limit_bytes", None)
             try:
                 recovered = recover(
                     self.workspace, self.binding, self.project, self.apply,

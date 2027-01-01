@@ -2,6 +2,9 @@
 
 from collections import defaultdict
 import hmac
+import hashlib
+import stat
+import threading
 import io
 import json
 import mimetypes
@@ -17,12 +20,13 @@ from handoff import (
     check_version, env_sync_enabled, file_digest, id_string, latest_version, project_directory, relative_path, slug,
     validate_manifest,
 )
-from sync_index import MCP_DEVICE_ID, SyncIndex, check_sha256, mcp_device_id_for_token
+from workspace_fs import entry_stat
+from sync_index import MAX_PROJECT_BYTES, MCP_DEVICE_ID, SyncIndex, check_sha256, mcp_device_id_for_token
 from sync_mcp import (
     DEFAULT_PROTOCOL_VERSION, handle_rpc_message, mcp_cors_headers,
 )
 from sync_transport import (
-    MAX_BLOB_BYTES, MAX_BYTES, MAX_FILES, MAX_MANIFEST_BYTES, access_token, copy_limited, pack_bundle, verify_bundle,
+    UPLOAD_CHUNK, MAX_BLOB_BYTES, MAX_BYTES, MAX_FILES, MAX_MANIFEST_BYTES, access_token, copy_limited, pack_bundle, verify_bundle,
 )
 from web_ui import WEB_HTML
 
@@ -628,6 +632,90 @@ def create_app(data, token=None, *, web_user=None, web_password=None, storage=No
         except ValueError:
             abort(400)
 
+    # The app runs in a threaded Waitress process. Incomplete uploads are never
+    # added to project_blobs, and never appear in manifests or readable mirrors.
+    upload_lock = threading.Lock()
+
+    @app.get("/v2/projects/<project>/limits")
+    def transfer_limits(project):
+        try:
+            slug(project)
+        except ValueError:
+            abort(400)
+        return {"file_bytes": min(MAX_PROJECT_BYTES, MAX_BLOB_BYTES), "chunk_bytes": UPLOAD_CHUNK}
+
+    @app.route("/v2/projects/<project>/uploads/<digest>/<int:total>", methods=["GET", "PUT"])
+    def transfer_part(project, digest, total):
+        try:
+            slug(project)
+            check_sha256(digest)
+        except ValueError:
+            abort(400)
+        if total < 1 or total > min(MAX_BLOB_BYTES, MAX_PROJECT_BYTES):
+            abort(413)
+        chunk = None
+        if request.method == "PUT":
+            if request.mimetype != "application/octet-stream":
+                abort(415)
+            start = request.args.get("offset", type=int)
+            length = request.content_length
+            if start is None or not 0 <= start < total or not length:
+                abort(400)
+            if length > UPLOAD_CHUNK or start + length > total:
+                abort(413)
+            chunk = request.get_data(cache=False)
+            if len(chunk) != length or hashlib.sha256(chunk).hexdigest() != request.args.get("checksum"):
+                abort(400)
+        with upload_lock:
+            base = index.blobs / ".partial"
+            folder = base / project
+            for parent in (base, folder):
+                if entry_stat(parent) is None:
+                    parent.mkdir(mode=0o700)
+            path = folder / f"{digest}.{total}.part"
+            target = entry_stat(index.blob_path(digest))
+            if target is not None:
+                if target.st_size != total:
+                    abort(409)
+                path.unlink(missing_ok=True)
+                return {"offset": total, "sha256": digest}
+            current = entry_stat(path)
+            if current and (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1):
+                abort(409)
+            offset = current.st_size if current else 0
+            if chunk is not None:
+                if start != offset:
+                    return {"error": "offset_changed", "offset": offset}, 409
+                # Bound abandoned transfers independently of published versions.
+                if offset == 0:
+                    reserved = 0
+                    for staged in folder.glob("*.part"):
+                        info = entry_stat(staged)
+                        if info and stat.S_ISREG(info.st_mode):
+                            if info.st_mtime < time.time() - 7 * 86400:
+                                staged.unlink()
+                            elif staged != path:
+                                reserved += int(staged.name.split(".")[-2])
+                    if reserved + total > MAX_PROJECT_BYTES:
+                        abort(413)
+                flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+                if current is None:
+                    flags |= os.O_CREAT | os.O_EXCL
+                with os.fdopen(os.open(path, flags, 0o600), "ab") as handle:
+                    handle.write(chunk)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                offset += len(chunk)
+            if offset == total:
+                try:
+                    index.store_blob(digest, path)
+                except ValueError:
+                    path.unlink(missing_ok=True)
+                    abort(400)
+                path.unlink(missing_ok=True)
+                return {"offset": total, "sha256": digest}
+            return {"offset": offset, "chunk_bytes": UPLOAD_CHUNK}
+
     @app.put("/v2/projects/<project>/blobs/<digest>")
     def sync_upload_blob(project, digest):
         try:
@@ -665,7 +753,7 @@ def create_app(data, token=None, *, web_user=None, web_password=None, storage=No
         selected = index.project_blob(project, digest)
         if selected is None:
             abort(404)
-        return send_file(selected, mimetype="application/octet-stream", conditional=False)
+        return send_file(selected, mimetype="application/octet-stream", conditional=True)
 
     @app.put("/v2/projects/<project>/commits/<request_id>")
     def sync_commit(project, request_id):

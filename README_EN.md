@@ -31,7 +31,7 @@
 | --- | --- |
 | **Multi-Device Star Sync (3+ Parties)** | Sync **2, 3, or any number of computers + your private server**. Each machine gets its own device token and local path mapping; edits on any device propagate to all others automatically with offline queue replay. |
 | **One-Command Multi-Harness Sync** | Run `sameproject.py harness sync` once in any AI tool to detect every installed harness on the machine (Antigravity, Claude Code, Codex, Cursor, WorkBuddy, CodeBuddy, ZCode, OpenCode, Windsurf, etc.) and sync the skill plus an auto-updated `LOCAL_STATE.md` project index — without touching `AGENTS.md` / `CLAUDE.md`. |
-| **Streaming Large-File Sync** | Full-directory tracking (`--all` / `--dir` + `.sameprojectignore`) with content-addressed deduplication and 1 MiB chunked streaming I/O, supporting up to **1 GiB per file** and **20 GiB per project**. |
+| **Streaming Large-File Sync** | Full-directory tracking (`--all` / `--dir` + `.sameprojectignore`) with content-addressed deduplication and 8 MiB resumable uploads, supporting up to **2 GiB per file** and **20 GiB per project**. |
 | **Built-In Private Web Console** | Username/password login & password management, per-device token issuance/rotation/revocation, grouped projects, **Project Overview + collapsible nested file tree**, **default sandboxed H5/HTML & Markdown preview with Preview/Source toggle**, hash subpage routing, immutable snapshot restore, and live sync logs. |
 | **NAS Hot/Cold Split + Readable Mirror** | Keep lightweight SQLite metadata on SSD (`/data`) while storing deduplicated blobs (`SAMEPROJECT_STORAGE`) and an automatically materialized human-readable plain-file mirror (`SAMEPROJECT_MIRROR`) on HDD for direct SMB / file-manager browsing. |
 | **Silent Zero-Popup Background Daemon** | One background watcher serves all bound projects on the machine. Windows supports registry-free `daemon start` (no console window, no AV startup alerts); macOS supports native `LaunchAgent` / `.app` TCC permissions. |
@@ -183,6 +183,10 @@ python3 ~/.local/share/sameproject/sameproject.py daemon status
 | Snapshots & restore | `sameproject.py history --project <ID>` / `restore --project <ID> --version <VER>` |
 | Inspect 30-day local trash | `sameproject.py trash --project <ID>` |
 | Background watcher | `sameproject.py daemon start \| stop \| install \| restart \| status` |
+
+Continuous sync defaults to 2 GiB per file and 20 GiB per project. Set `SAMEPROJECT_MAX_FILE_BYTES` on both ends for a custom cap. Upgrade the server and all receiving clients before publishing large files. Legacy servers without a capability endpoint retain the 1 GiB ceiling. ZIP handoff bundles retain their 100 MiB limit.
+
+Files over 8 MiB upload in SHA-256 checked chunks. The next sync resumes at the persisted offset. Downloads use HTTP Range and restart if the server ignores the range. Only verified, complete blobs are published. New uploads reclaim abandoned partial uploads for the same project after seven days.
 
 When a local file exceeds the per-file limit, the client preserves it and its last synced version while other files keep syncing. Check `status --project <ID>` for `partial`, paths and sizes in `oversized`, and remote changes in `deferred_pull`. Once the file fits, syncing resumes with normal conflict checks.
 

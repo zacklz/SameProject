@@ -51,6 +51,86 @@ class ContinuousSyncV21Test(unittest.TestCase):
         defaults.update(extra)
         return SimpleNamespace(**defaults)
 
+    def test_interrupted_chunk_upload_resumes_without_partial_head(self):
+        import sync_transport as tx
+        a = self.args("parts", self.root / "state", self.root / "ws", all=True)
+        a.workspace.mkdir()
+        path = a.workspace / "sample.bin"
+        path.write_bytes(b"12345678ABCDEFGHxyz")
+        register(a)
+        original = tx.request_project
+        offsets = []
+
+        def interrupt(*args, **kwargs):
+            if args[2].startswith("uploads/") and kwargs.get("method") == "PUT":
+                offsets.append(int(args[2].split("offset=")[1].split("&")[0]))
+                if len(offsets) == 2:
+                    raise ConnectionResetError("interrupted")
+            return original(*args, **kwargs)
+
+        with patch.object(tx, "UPLOAD_CHUNK", 8), patch.object(tx, "request_project", interrupt):
+            with self.assertRaises(tx.RemoteUnavailable):
+                SyncClient(a).sync()
+            self.assertIsNone(SyncClient(a).remote.head())
+            self.assertEqual(SyncClient(a).sync()["status"], "synced")
+        self.assertEqual(offsets, [0, 8, 8, 16])
+        b = self.args("parts", self.root / "other-state", self.root / "other")
+        join(b)
+        self.assertEqual((b.workspace / path.name).read_bytes(), path.read_bytes())
+
+    def test_resume_partial_download_validates_full_content(self):
+        import sync_transport as tx
+        a, b = self.oversized_pair()
+        client = SyncClient(b)
+        digest = file_digest(a.workspace / "note.md")
+        partial = client.content / f".download-{digest}.part"
+        target = self.root / "result"
+        partial.write_bytes(b"x")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            client.remote.download_blob(digest, target)
+        self.assertFalse(target.exists())
+        self.assertFalse(partial.exists())
+        partial.write_bytes(b"v")
+        with patch.object(tx, "request_project", wraps=tx.request_project) as get:
+            self.assertTrue(client.remote.download_blob(digest, target))
+            self.assertEqual(get.call_args.kwargs["range_start"], 1)
+        self.assertEqual(target.read_bytes(), b"v1")
+        self.assertFalse(partial.exists())
+
+    def test_partial_upload_auth_bounds_checksums_and_project_isolation(self):
+        import hashlib
+        tc = self.app.test_client()
+        headers = {"Authorization": "Bearer " + self.token}
+        sha = lambda data: hashlib.sha256(data).hexdigest()
+        endpoint = f"/v2/projects/data/uploads/{sha(b'abcdef')}/6"
+
+        def put(data, offset=0, checksum=None):
+            return tc.put(endpoint, data=data, headers=headers, content_type="application/octet-stream",
+                          query_string={"offset": offset, "checksum": checksum or sha(data)}).status_code
+
+        self.assertEqual(tc.get(endpoint).status_code, 401)
+        self.assertEqual(put(b"abc", checksum=sha(b"bad")), 400)
+        self.assertEqual(put(b"abcdefg"), 413)
+        self.assertEqual(put(b"abc"), 200)
+        self.assertEqual(put(b"abc"), 409)
+        self.assertEqual(tc.get(endpoint, headers=headers).json["offset"], 3)
+        self.assertEqual(tc.get(endpoint.replace("/data/", "/other/"), headers=headers).json["offset"], 0)
+        self.assertEqual(put(b"xyz", 3), 400)
+        self.assertEqual(tc.get(endpoint, headers=headers).json["offset"], 0)
+        self.assertEqual(put(b"abcdef"), 200)
+        self.assertEqual(tc.get(endpoint, headers=headers).json["sha256"], sha(b"abcdef"))
+        self.assertEqual(tc.get("/v2/projects/data/blobs/" + sha(b"abcdef"), headers=headers).status_code, 404)
+
+    def test_legacy_limits_never_block_small_siblings(self):
+        a, _ = self.oversized_pair()
+        (a.workspace / "big").write_bytes(b"x" * 17)
+        (a.workspace / "note.md").write_bytes(b"v3")
+        with patch("sync_client.LEGACY_BLOB_BYTES", 16), patch("sync_transport.SyncRemote.file_limit", return_value=16):
+            result = SyncClient(a).sync()
+        self.assertEqual(result["oversized"], {"big": 17})
+        self.assertEqual(result["file_limit_bytes"], 16)
+        self.assertEqual(SyncClient(a).sync()["status"], "synced")
+
     def oversized_pair(self):
         a = self.args("limit", self.root / "state-a", self.root / "a", all=True)
         b = self.args("limit", self.root / "state-b", self.root / "b")

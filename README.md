@@ -31,7 +31,7 @@
 | --- | --- |
 | **多端多方实时星型同步** | 原生支持 **两台及以上任意数量设备 + 私有服务端（三方及以上同步）**；每台设备独立令牌与本地路径映射，任意一台设备修改后自动经服务端分发到其余全部在线设备，离线编辑联网自动补传。 |
 | **一条命令打通单机所有 AI 工具** | 在任意一个工具内运行 `sameproject.py harness sync`，自动扫描本机已装的全部 Harness（Antigravity、Claude Code、Codex、Cursor、WorkBuddy、CodeBuddy、ZCode、OpenCode、Windsurf 等），同步技能与本机项目索引 `LOCAL_STATE.md`，不改写主规则文件。 |
-| **大文件全目录流式同步** | 支持整目录自动追踪（`--all` / `--dir` + `.sameprojectignore`）、内容块去重并行传输，全链路 1 MiB 流式分块 I/O，单文件最高 **1 GiB**、单项目最高 **20 GiB**。 |
+| **大文件全目录流式同步** | 支持整目录自动追踪（`--all` / `--dir` + `.sameprojectignore`）、内容块去重并行传输，8 MiB 分块续传，单文件最高 **2 GiB**、单项目最高 **20 GiB**。 |
 | **自带私有 Web 控制台** | 账密登录与密码修改、设备令牌签发/轮换/吊销、按大项目分组折叠、**项目概览页 + 默认折叠多级目录树**、Markdown 与 **H5 页面默认沙箱预览 / 原文一键切换**、Hash 子页面路由、历史快照回滚与全站同步日志。 |
 | **NAS 冷热分离 + 明文镜像** | 面向 NAS / 私有服务器设计：固态盘仅放轻量 SQLite 索引（`/data`），机械盘存放去重快照仓（`SAMEPROJECT_STORAGE`）并自动增量展开人类可读的明文目录（`SAMEPROJECT_MIRROR`），SMB / 文件管理器直接浏览。 |
 | **零弹窗后台静默守护** | 单进程同时守护本机全部已绑定项目。Windows 支持 `daemon start` **零注册表写入**（不弹窗、不触发杀软拦截），macOS 支持原生 `LaunchAgent` / `.app` 权限授权。 |
@@ -214,6 +214,10 @@ python3 ~/.local/share/sameproject/sameproject.py daemon status
 | 查看历史快照 / 回滚版本 | `sameproject.py history --project <ID>` / `restore --project <ID> --version <VER>` |
 | 查看 30 天本地回收站 | `sameproject.py trash --project <ID>` |
 | 启停后台静默同步 | `sameproject.py daemon start` / `stop` / `install` / `restart` / `status` |
+
+连续同步默认每文件 2 GiB，每项目 20 GiB。服务端和客户端均可用 `SAMEPROJECT_MAX_FILE_BYTES` 限制单文件字节数。请先升级服务端，再升级写入大文件的客户端和接收设备。旧服务端未声明能力时，新客户端继续按 1 GiB 处理超限文件。旧版 ZIP 交接包的 100 MiB 限制不变。
+
+超过 8 MiB 的文件按块上传，每块校验 SHA-256。意外中断后，下次同步从服务端已写入的位置继续。下载端通过 HTTP Range 续传，不支持范围请求时从头接收。校验完整文件后才发布，传输中的文件不进入项目版本。服务端在有新上传时回收同项目超过 7 天未写入的残片。
 
 若本地文件超过单文件上限，客户端会保留原文件和上次同步的版本，其他文件继续同步。用 `status --project <ID>` 查看 `partial` 状态、`oversized` 路径与字节数，以及 `deferred_pull` 中暂缓拉取的远端变更。文件缩小到上限以内后自动重新合并。两端都修改过时仍需处理冲突。
 
