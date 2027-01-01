@@ -51,6 +51,75 @@ class ContinuousSyncV21Test(unittest.TestCase):
         defaults.update(extra)
         return SimpleNamespace(**defaults)
 
+    def oversized_pair(self):
+        a = self.args("limit", self.root / "state-a", self.root / "a", all=True)
+        b = self.args("limit", self.root / "state-b", self.root / "b")
+        a.workspace.mkdir()
+        (a.workspace / "note.md").write_bytes(b"v1")
+        register(a)
+        SyncClient(a).sync()
+        join(b)
+        return a, b
+
+    @patch("sync_client.MAX_BLOB_BYTES", 16)
+    def test_new_oversized_file_is_partial_and_rejoins_at_limit(self):
+        a, b = self.oversized_pair()
+        client = SyncClient(a)
+        prior = client.status()["last_success"]
+        big = a.workspace / "data.csv"
+        big.write_bytes(b"x" * 17)
+        (a.workspace / "note.md").write_bytes(b"v2")
+        result = client.sync()
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["oversized"], {"data.csv": 17})
+        self.assertEqual(result["last_success"], prior)
+        self.assertEqual(list_registered(a)["projects"][0]["status"], "partial")
+        SyncClient(b).sync()
+        self.assertEqual((b.workspace / "note.md").read_bytes(), b"v2")
+        self.assertFalse((b.workspace / "data.csv").exists())
+        big.write_bytes(b"x" * 16)
+        self.assertEqual(SyncClient(a).sync()["status"], "synced")
+        SyncClient(b).sync()
+        self.assertEqual((b.workspace / "data.csv").read_bytes(), b"x" * 16)
+
+    @patch("sync_client.MAX_BLOB_BYTES", 16)
+    def test_oversized_tracked_file_preserves_both_versions_and_deferred_pull(self):
+        a, b = self.oversized_pair()
+        note = a.workspace / "note.md"
+        note.write_bytes(b"x" * 17)
+        (a.workspace / "other.md").write_bytes(b"new")
+        SyncClient(a).sync()
+        SyncClient(b).sync()
+        self.assertEqual((b.workspace / "note.md").read_bytes(), b"v1")
+        (b.workspace / "note.md").write_bytes(b"remote")
+        (b.workspace / "other.md").write_bytes(b"inbound")
+        SyncClient(b).sync()
+        result = SyncClient(a).sync()
+        self.assertEqual(result["deferred_pull"], ["note.md"])
+        self.assertEqual(note.read_bytes(), b"x" * 17)
+        self.assertEqual((a.workspace / "other.md").read_bytes(), b"inbound")
+        (a.workspace / "other.md").write_bytes(b"outbound")
+        SyncClient(a).sync()
+        SyncClient(b).sync()
+        self.assertEqual((b.workspace / "note.md").read_bytes(), b"remote")
+        note.write_bytes(b"v1")
+        self.assertEqual(SyncClient(a).sync()["status"], "synced")
+        self.assertEqual(note.read_bytes(), b"remote")
+
+    @patch("sync_client.MAX_BLOB_BYTES", 16)
+    def test_unblocking_after_remote_edit_keeps_conflict_protection(self):
+        a, b = self.oversized_pair()
+        note = a.workspace / "note.md"
+        note.write_bytes(b"x" * 17)
+        (b.workspace / "note.md").write_bytes(b"remote")
+        SyncClient(b).sync()
+        SyncClient(a).sync()
+        note.write_bytes(b"local")
+        with self.assertRaises(MergeConflict):
+            SyncClient(a).sync()
+        self.assertEqual(note.read_bytes(), b"local")
+        self.assertEqual((b.workspace / "note.md").read_bytes(), b"remote")
+
     def test_directory_mode_auto_discovers_new_files_honors_ignore_and_join(self):
         ws_a = self.root / "mac-project"
         ws_a.mkdir()

@@ -358,6 +358,14 @@ def configure_binding(args):
     return {"status": "configured", "project": project, "include_env": bool(binding.get("include_env", False))}
 
 
+def sync_health(state):
+    oversized = state.get("oversized", {})
+    partial = bool(oversized or state.get("deferred_pull"))
+    status = "paused" if state.get("error") else ("partial" if partial else "ready")
+    return {"status": status, "oversized": oversized, "file_limit_bytes": MAX_BLOB_BYTES,
+            "last_partial": state.get("last_partial"), "deferred_pull": state.get("deferred_pull", [])}
+
+
 def list_registered(args):
     state_root = workspace_path(args.state.expanduser())
     projects_dir = state_root / "projects"
@@ -370,6 +378,7 @@ def list_registered(args):
         binding = read_json(entry / "binding.json")
         state = read_json(entry / "state.json")
         items.append({
+            **sync_health(state),
             "project": binding["project"],
             "workspace": binding["workspace"],
             "companion": bool(binding.get("companion", False)),
@@ -480,6 +489,7 @@ class SyncClient:
         private_directory(self.trash)
         private_directory(self.journals)
         self.state = {}
+        self._oversized = {}
 
     def ignore_patterns(self):
         patterns = list(self.ignore)
@@ -688,14 +698,14 @@ class SyncClient:
                 raise ValueError(f"Workspace path is not a regular file: {relative}")
             # Guard against coarse filesystem mtime ticks (e.g. rapid edits within 50ms).
             fresh = abs(now_ns - info.st_mtime_ns) < 50_000_000
-            digest = file_digest(target) if fresh else None
+            digest = file_digest(target) if fresh and info.st_size <= INLINE_READ_LIMIT else None
             signature[relative] = (info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino, digest)
         return signature
 
     def status(self):
         state = read_json(self.directory / "state.json")
         return {
-            "status": "paused" if state.get("error") else "ready",
+            **sync_health(state),
             "project": self.project, "workspace": str(self.workspace), "mode": self.mode,
             "companion": self.companion,
             "companion_source": str(self.companion_source) if self.companion_source is not None else None,
@@ -768,6 +778,7 @@ class SyncClient:
         return digest
 
     def workspace_hashes(self, paths):
+        self._oversized = {}
         cache = self.state.setdefault("stat_cache", {})
         now_ns = time.time_ns()
         hashes = {}
@@ -779,6 +790,12 @@ class SyncClient:
             if target != self.workspace / relative or not stat.S_ISREG(info.st_mode):
                 raise ValueError(f"Workspace path is not a regular file: {relative}")
             key = relative.as_posix()
+            if info.st_size > MAX_BLOB_BYTES:
+                # Freeze the previous baseline: omission alone would publish a deletion.
+                self._oversized[key] = info.st_size
+                if key in self.state["observed"]:
+                    hashes[key] = self.state["observed"][key]
+                continue
             sig = [info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino]
             cached = cache.get(key)
             if (
@@ -1120,8 +1137,12 @@ class SyncClient:
             first_after = self.tree(queue[0]["after"])
             remote = self.project_files(self.remote_tree(head))
             all_paths = self.tracked_paths(extra_remote=remote) | chosen
-            actual = read_workspace(self.workspace, all_paths)
+            frozen = {self._rel(name) for name in self.state.get("oversized", {})}
+            if frozen & chosen:
+                raise ValueError("Reduce oversized files and run sync before resolving them.")
+            actual = read_workspace(self.workspace, all_paths - frozen)
             queued = self.tree(queue[-1]["after"])
+            actual.update({path: queued[path] for path in frozen if path in queued})
             _, blocking_conflicts = merge_trees(base, first_after, remote)
             _, net_conflicts = merge_trees(base, queued, remote)
             conflicts = set(blocking_conflicts) | set(net_conflicts)
@@ -1184,6 +1205,7 @@ class SyncClient:
     def sync(self):
         with workspace_lock(self.workspace, lock_dir=self.directory):
             self.state = read_json(self.directory / "state.json")
+            self._oversized = {}
             try:
                 recovered = recover(
                     self.workspace, self.binding, self.project, self.apply,
@@ -1202,7 +1224,11 @@ class SyncClient:
                 self.drain()
                 head = self.remote.head()
                 version = head["version"] if head else None
-                if version == self.state.get("head") and local_hashes == self.state["observed"]:
+                # A deferred remote edit must be reconsidered even at the same head
+                # once the local file is small enough again (including after restart).
+                deferred = set(self.state.get("deferred_pull", []))
+                if (version == self.state.get("head") and local_hashes == self.state["observed"]
+                        and deferred.issubset(self._oversized)):
                     self.apply(self.state["observed"], version)
                 else:
                     remote_all, used_manifest = self.remote_snapshot(head)
@@ -1210,6 +1236,17 @@ class SyncClient:
                     remote_paths = [self._rel(name) for name in remote]
                     active = self.tracked_paths(extra_remote=remote_paths)
                     local_hashes, local_loaded = self.workspace_hashes(active)
+                    # The outbox uses the real server tree. Only mask inbound changes,
+                    # preserving the common ancestor for a later three-way merge.
+                    deferred = []
+                    for name in self._oversized:
+                        if remote.get(name) != local_hashes.get(name):
+                            deferred.append(name)
+                            if name in local_hashes:
+                                remote[name] = local_hashes[name]
+                            else:
+                                remote.pop(name, None)
+                    self.state["deferred_pull"] = deferred
                     desired, conflicts, base_b, local_b, remote_b = self.merge_snapshots(
                         self.state["observed"], local_hashes, remote, head,
                         local_loaded=local_loaded, read_local_disk=True,
@@ -1259,6 +1296,7 @@ class SyncClient:
                 if self.state["queue"]:
                     raise RemoteUnavailable("New local edits were saved while syncing. Another pass is pending.")
             except (MergeConflict, RemoteUnavailable, OSError, ValueError) as error:
+                self.state["oversized"] = self._oversized
                 self.state["error"] = str(error)
                 if isinstance(error, MergeConflict):
                     self.state["conflict_directory"] = error.report.get("conflict_directory")
@@ -1266,6 +1304,8 @@ class SyncClient:
                 raise
             self.state.pop("error", None)
             self.state.pop("conflict_directory", None)
-            self.state["last_success"] = now()
+            self.state["oversized"] = self._oversized
+            partial = bool(self._oversized or self.state.get("deferred_pull"))
+            self.state["last_partial" if partial else "last_success"] = now()
             self.save_state()
-            return {**self.status(), "status": "synced", "recovered": recovered}
+            return {**self.status(), "status": "partial" if partial else "synced", "recovered": recovered}

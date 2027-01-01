@@ -215,6 +215,8 @@ python3 ~/.local/share/sameproject/sameproject.py daemon status
 | 查看 30 天本地回收站 | `sameproject.py trash --project <ID>` |
 | 启停后台静默同步 | `sameproject.py daemon start` / `stop` / `install` / `restart` / `status` |
 
+若本地文件超过单文件上限，客户端会保留原文件和上次同步的版本，其他文件继续同步。用 `status --project <ID>` 查看 `partial` 状态、`oversized` 路径与字节数，以及 `deferred_pull` 中暂缓拉取的远端变更。文件缩小到上限以内后自动重新合并。两端都修改过时仍需处理冲突。
+
 <details>
 <summary><strong>高级功能：离线本地打包交接 & OneDrive 轻量伴生模式</strong></summary>
 

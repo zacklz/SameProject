@@ -25,6 +25,38 @@ class QuietRequestHandler(WSGIRequestHandler):
 
 
 class DaemonHelperTest(unittest.TestCase):
+    def test_watcher_backs_off_one_failing_project_and_resets_on_success(self):
+        with TemporaryDirectory() as tmp:
+            for name in ("good", "bad"):
+                folder = Path(tmp) / "projects" / name
+                folder.mkdir(parents=True)
+                (folder / "binding.json").touch()
+            ticks = [0]
+            calls = {"good": [], "bad": []}
+
+            class Client:
+                def __init__(self, args):
+                    self.project = args.project
+
+                def stat_signature(self):
+                    return {}
+
+                def sync(self):
+                    calls[self.project].append(ticks[0])
+                    if self.project == "bad" and ticks[0] < 7:
+                        raise ValueError("bad input")
+                    return {"status": "synced"}
+
+            def advance(seconds):
+                ticks[0] += seconds
+
+            with patch("sync_client.SyncClient", Client), patch("sync_watcher.sleep", advance), \
+                    patch("sync_watcher.monotonic", side_effect=lambda: ticks[0]):
+                watch_all(tmp, poll=1, interval=1, debounce=1, stop=lambda: ticks[0] >= 9,
+                          report=lambda event: None)
+            self.assertEqual(calls["bad"], [0, 1, 3, 7, 8, 9])
+            self.assertEqual(calls["good"], list(range(10)))
+
     def test_mac_plist_and_command(self):
         with TemporaryDirectory() as tmp:
             state = Path(tmp) / "state"

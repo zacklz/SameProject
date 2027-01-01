@@ -130,20 +130,25 @@ def watch_all(state_root, *, poll=1.0, debounce=1.5, interval=20.0, report=print
         client = tracker["client"]
         try:
             result = client.sync()
+            tracker["failures"] = 0
             report(result)
         except MergeConflict as error:
             report({"status": "conflict", "project": name, "error": str(error),
                     "conflict_directory": error.report.get("conflict_directory")})
         except (RemoteUnavailable, WorkspaceBusy, BlockingIOError) as error:
+            tracker["failures"] = min(5, tracker.get("failures", 0) + 1)
             report({"status": "queued", "project": name, "error": str(error)})
         except (OSError, ValueError) as error:
+            tracker["failures"] = min(5, tracker.get("failures", 0) + 1)
             report({"status": "error", "project": name, "error": str(error)})
         try:
             tracker["sig"] = client.stat_signature()
         except (OSError, ValueError):
             tracker["sig"] = None
         tracker["changed_at"] = None
-        tracker["next_cycle"] = monotonic() + interval
+        # Back off repeated failures per project. A real edit still triggers debounce.
+        delay = interval * 2 ** max(0, tracker.get("failures", 0) - 1)
+        tracker["next_cycle"] = monotonic() + min(delay, max(interval, 300))
 
     try:
         while not stopped():

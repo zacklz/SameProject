@@ -184,6 +184,8 @@ python3 ~/.local/share/sameproject/sameproject.py daemon status
 | Inspect 30-day local trash | `sameproject.py trash --project <ID>` |
 | Background watcher | `sameproject.py daemon start \| stop \| install \| restart \| status` |
 
+When a local file exceeds the per-file limit, the client preserves it and its last synced version while other files keep syncing. Check `status --project <ID>` for `partial`, paths and sizes in `oversized`, and remote changes in `deferred_pull`. Once the file fits, syncing resumes with normal conflict checks.
+
 ---
 
 ## Documentation & Tests
